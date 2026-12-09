@@ -1,0 +1,135 @@
+
+# ============================================================
+# DAY 10 PART 2 - KServe v1.0.3 BUILD AND DEPLOYMENT
+# ============================================================
+
+# 1. Navigate to the Day 10 project directory
+cd /d/real-time-cyber-attack-detection-mlops/Day\ 10
+
+# 2. Verify the model artifact and application files
+ls app
+ls artifacts/model
+ls k8s
+
+# 3. Build Docker image v1.0.3
+docker build -t cyber-attack-kserve:v1.0.3 .
+
+# 4. Verify Docker image
+docker images | grep cyber-attack-kserve
+
+# 5. Run the new image locally
+docker run -d \
+  --name cyber-attack-kserve-test-v103 \
+  -p 8083:8080 \
+  cyber-attack-kserve:v1.0.3
+
+# 6. Check container status and startup logs
+docker ps --filter "name=cyber-attack-kserve-test-v103"
+docker logs cyber-attack-kserve-test-v103
+
+# 7. Test NORMAL prediction locally
+curl -X POST "http://localhost:8083/v1/models/cyber-attack-model:predict" \
+  -H "Content-Type: application/json" \
+  -d '{"instances":[{"destination_port":443,"bytes_transferred":1200,"connection_count":5,"failed_logins":0,"api_requests_per_minute":20}]}'
+
+# 8. Test ANOMALY prediction locally
+curl -X POST "http://localhost:8083/v1/models/cyber-attack-model:predict" \
+  -H "Content-Type: application/json" \
+  -d '{"instances":[{"destination_port":23,"bytes_transferred":95000,"connection_count":85,"failed_logins":25,"api_requests_per_minute":450}]}'
+
+# 9. Tag the image for local Knative image resolution
+docker tag cyber-attack-kserve:v1.0.3 dev.local/cyber-attack-kserve:v1.0.3
+
+# 10. Load the image into the existing kind cluster
+kind load docker-image dev.local/cyber-attack-kserve:v1.0.3 --name kind
+
+# 11. Verify image on kind control plane
+docker exec kind-control-plane crictl images | grep cyber-attack-kserve
+
+# 12. Verify current Kubernetes context
+kubectl config current-context
+
+# 13. Verify Knative local registry resolution setting
+kubectl get configmap config-deployment -n knative-serving \
+  -o jsonpath='{.data.registries-skipping-tag-resolving}'
+
+# 14. Apply the updated KServe InferenceService
+# IMPORTANT: Before running this command, update
+# k8s/inference-service.yaml to image:
+# dev.local/cyber-attack-kserve:v1.0.3
+#
+# Keep namespace: kubeflow-user-example-com
+# Keep imagePullPolicy: IfNotPresent
+
+kubectl apply -f k8s/inference-service.yaml
+
+# 15. Watch KServe readiness
+kubectl get inferenceservice cyber-attack-model \
+  -n kubeflow-user-example-com -w
+
+# Press Ctrl+C once READY becomes True.
+
+# 16. Check predictor pods
+kubectl get pods -n kubeflow-user-example-com -o wide
+
+# 17. Check KServe endpoint details
+kubectl describe inferenceservice cyber-attack-model \
+  -n kubeflow-user-example-com
+
+# 18. Check Knative revisions
+kubectl get revisions.serving.knative.dev \
+  -n kubeflow-user-example-com
+
+# 19. Check the Kubeflow endpoint URL
+kubectl get inferenceservice cyber-attack-model \
+  -n kubeflow-user-example-com \
+  -o jsonpath='{.status.url}'
+
+# 20. Open the Kubeflow UI in your browser
+# http://localhost:8080
+
+# Navigate to:
+# KServe -> Endpoints -> kubeflow-user-example-com
+# Open cyber-attack-model and inspect its readiness conditions.
+
+# 21. Find the new predictor pod
+kubectl get pods -n kubeflow-user-example-com
+
+# 22. PORT FORWARD
+# Replace POD_NAME with the new predictor pod name.
+# Use a new Git Bash terminal and keep it running.
+
+kubectl port-forward -n kubeflow-user-example-com \
+  pod/POD_NAME 8084:8080
+
+# 23. Open ANOTHER Git Bash terminal.
+
+# 24. Test NORMAL prediction through Kubernetes/KServe
+curl -X POST "http://localhost:8084/v1/models/cyber-attack-model:predict" \
+  -H "Content-Type: application/json" \
+  -d '{"instances":[{"destination_port":443,"bytes_transferred":1200,"connection_count":5,"failed_logins":0,"api_requests_per_minute":20}]}'
+
+# 25. Test ANOMALY prediction through Kubernetes/KServe
+curl -X POST "http://localhost:8084/v1/models/cyber-attack-model:predict" \
+  -H "Content-Type: application/json" \
+  -d '{"instances":[{"destination_port":23,"bytes_transferred":95000,"connection_count":85,"failed_logins":25,"api_requests_per_minute":450}]}'
+
+# 26. Inspect predictor logs
+# Replace POD_NAME with the actual new predictor pod name.
+kubectl logs -n kubeflow-user-example-com POD_NAME \
+  --all-containers=true --tail=100
+
+# 27. Final deployment status
+kubectl get inferenceservice -n kubeflow-user-example-com
+
+# 28. Final predictor pod status
+kubectl get pods -n kubeflow-user-example-com
+
+# 29. CLEANUP LOCAL DOCKER TEST CONTAINER
+# Run only after finishing the local Docker demonstration.
+docker stop cyber-attack-kserve-test-v103
+docker rm cyber-attack-kserve-test-v103
+
+# ============================================================
+# END OF DAY 10 v1.0.3 DEMONSTRATION
+# ============================================================
