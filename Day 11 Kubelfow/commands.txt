@@ -1,0 +1,33 @@
+# DAY 11 — FULL KUBEFLOW CI/CD PIPELINE
+
+# 1. Open the Day 11 project in Git Bash
+cd "/d/real-time-cyber-attack-detection-mlops/Day 11 Kubelfow"
+
+# 2. One-time: create the Docker Hub registry secret in the KServe/KFP namespace.
+# Replace placeholders. Use a Docker Hub access token, not your account password.
+kubectl create secret docker-registry dockerhub-credentials \
+  --docker-server=https://index.docker.io/v1/ \
+  --docker-username='<DOCKERHUB_USERNAME>' \
+  --docker-password='<DOCKERHUB_ACCESS_TOKEN>' \
+  --docker-email='<EMAIL>' \
+  -n kubeflow-user-example-com
+
+# 3. One-time: grant the pipeline-runner service account the required permissions.
+kubectl apply -f k8s/pipeline-rbac.yaml
+
+# 4. Compile the pipeline in the isolated Python 3.11 container.
+MSYS_NO_PATHCONV=1 docker run --rm \
+  -v "$(cygpath -m "$PWD"):/workspace" \
+  -w /workspace \
+  python:3.11-slim \
+  bash -c "pip install --no-cache-dir -r requirements.txt && python scripts/compile_pipeline.py"
+
+# 5. Verify the compiled pipeline file.
+ls -lh compiled/
+
+# 6. Upload compiled/cyber_attack_ml_cicd_pipeline.yaml in Kubeflow Pipelines.
+# Select namespace kubeflow-user-example-com and service account pipeline-runner.
+# Set image_repository to docker.io/<YOUR_DOCKERHUB_USERNAME>/cyber-attack-kserve.
+# Set image_tag to day11-v1.0.0.
+# The pipeline performs the image build, registry push, KServe deployment,
+# readiness check, and normal/anomaly prediction checks itself.

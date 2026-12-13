@@ -1,16 +1,63 @@
 # PIPELINE DEFINITION
-# Name: cyber-attack-detection-ci-cd
-# Description: Automated testing and model validation for the cyber-attack detection application.
+# Name: cyber-attack-detection-full-ci-cd
+# Description: End-to-end CI/CD: unit tests, model contract validation, Docker build, registry verification, KServe deployment, and prediction verification.
 # Inputs:
+#    docker_config_secret: str [Default: 'dockerhub-credentials']
 #    feature_names: list [Default: ['destination_port', 'bytes_transferred', 'connection_count', 'failed_logins', 'api_requests_per_minute']]
+#    git_ref: str [Default: 'feature/Day11']
+#    git_repository: str [Default: 'https://github.com/ranashivam/real-time-cyber-attack-detection-mlops.git']
+#    image_repository: str [Default: '']
 #    image_tag: str [Default: 'day11-v1.0.0']
+#    inference_namespace: str [Default: 'kubeflow-user-example-com']
+#    inference_service_name: str [Default: 'cyber-attack-model']
 #    threshold: float [Default: 1.316508753136059]
+#    verification_namespace: str [Default: 'kubeflow-user-example-com']
 components:
-  comp-prepare-image-release:
-    executorLabel: exec-prepare-image-release
+  comp-build-docker-image:
+    executorLabel: exec-build-docker-image
     inputDefinitions:
       parameters:
+        build_namespace:
+          parameterType: STRING
+        docker_config_secret:
+          parameterType: STRING
+        git_ref:
+          parameterType: STRING
+        git_repository:
+          parameterType: STRING
+        image_repository:
+          parameterType: STRING
         image_tag:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-deploy-kserve:
+    executorLabel: exec-deploy-kserve
+    inputDefinitions:
+      parameters:
+        image_pull_secret:
+          parameterType: STRING
+        image_reference:
+          parameterType: STRING
+        inference_namespace:
+          parameterType: STRING
+        inference_service_name:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-make-image-available:
+    executorLabel: exec-make-image-available
+    inputDefinitions:
+      parameters:
+        build_namespace:
+          parameterType: STRING
+        docker_config_secret:
+          parameterType: STRING
+        image_reference:
           parameterType: STRING
     outputDefinitions:
       parameters:
@@ -34,21 +81,36 @@ components:
       parameters:
         Output:
           parameterType: STRING
+  comp-verify-deployment:
+    executorLabel: exec-verify-deployment
+    inputDefinitions:
+      parameters:
+        inference_namespace:
+          parameterType: STRING
+        inference_service_name:
+          parameterType: STRING
+        verification_namespace:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
 deploymentSpec:
   executors:
-    exec-prepare-image-release:
+    exec-build-docker-image:
       container:
         args:
         - --executor_input
         - '{{$}}'
         - --function_to_execute
-        - prepare_image_release
+        - build_docker_image
         command:
         - sh
         - -c
         - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
           \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
-          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kubernetes==29.0.0'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.15.2'\
           \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
           $0\" \"$@\"\n"
         - sh
@@ -62,15 +124,227 @@ deploymentSpec:
 
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
-          \ *\n\ndef prepare_image_release(\n    image_tag: str\n) -> str:\n\n   \
-          \ if not image_tag or not image_tag.strip():\n        raise ValueError(\n\
-          \            \"Docker image tag cannot be empty.\"\n        )\n\n    image_reference\
-          \ = (\n        f\"dev.local/cyber-attack-kserve:{image_tag}\"\n    )\n\n\
-          \    print(\"Image release preparation completed.\")\n    print(f\"Approved\
-          \ image reference: {image_reference}\")\n\n    print(\n        \"The actual\
-          \ Docker build and local kind image loading \"\n        \"will be performed\
-          \ as a separate controlled operation.\"\n    )\n\n    return image_reference\n\
+          \ *\n\ndef build_docker_image(\n    image_repository: str,\n    image_tag:\
+          \ str,\n    git_repository: str,\n    git_ref: str,\n    docker_config_secret:\
+          \ str,\n    build_namespace: str,\n) -> str:\n    import re\n    import\
+          \ time\n    import uuid\n    from kubernetes import client, config\n\n \
+          \   # Wait for a Kubernetes Job to finish and return its pod logs.\n   \
+          \ def wait_for_job(batch_api, core_api, namespace, job_name, timeout_seconds=1200):\n\
+          \        deadline = time.time() + timeout_seconds\n        while time.time()\
+          \ < deadline:\n            job = batch_api.read_namespaced_job(job_name,\
+          \ namespace)\n            if job.status.succeeded:\n                pods\
+          \ = core_api.list_namespaced_pod(\n                    namespace, label_selector=f\"\
+          job-name={job_name}\"\n                ).items\n                if pods:\n\
+          \                    logs = core_api.read_namespaced_pod_log(\n        \
+          \                pods[0].metadata.name, namespace\n                    )\n\
+          \                    print(logs)\n                return\n            if\
+          \ job.status.failed:\n                pods = core_api.list_namespaced_pod(\n\
+          \                    namespace, label_selector=f\"job-name={job_name}\"\n\
+          \                ).items\n                if pods:\n                   \
+          \ print(core_api.read_namespaced_pod_log(\n                        pods[0].metadata.name,\
+          \ namespace\n                    ))\n                raise RuntimeError(f\"\
+          Kubernetes build job {job_name} failed.\")\n            time.sleep(10)\n\
+          \        raise TimeoutError(f\"Timed out waiting for {job_name}.\")\n\n\
+          \    if not image_repository or \"REPLACE_WITH\" in image_repository:\n\
+          \        raise ValueError(\n            \"Set image_repository to your Docker\
+          \ Hub repository, \"\n            \"for example docker.io/USERNAME/cyber-attack-kserve.\"\
+          \n        )\n    if not re.fullmatch(r\"[A-Za-z0-9._/-]+\", image_tag):\n\
+          \        raise ValueError(\"Image tag contains unsupported characters.\"\
+          )\n\n    image_reference = f\"{image_repository.rstrip('/')}:{image_tag}\"\
+          \n    job_name = (\n        f\"kaniko-build-{re.sub('[^a-z0-9-]', '-', image_tag.lower())[:35]}-\"\
+          \n        f\"{uuid.uuid4().hex[:5]}\"\n    )\n\n    config.load_incluster_config()\n\
+          \    batch_api = client.BatchV1Api()\n    core_api = client.CoreV1Api()\n\
+          \n    job_body = {\n        \"apiVersion\": \"batch/v1\",\n        \"kind\"\
+          : \"Job\",\n        \"metadata\": {\"name\": job_name, \"namespace\": build_namespace},\n\
+          \        \"spec\": {\n            \"backoffLimit\": 0,\n            \"ttlSecondsAfterFinished\"\
+          : 3600,\n            \"activeDeadlineSeconds\": 1500,\n            \"template\"\
+          : {\n                \"metadata\": {\"labels\": {\"app\": job_name}},\n\
+          \                \"spec\": {\n                    \"restartPolicy\": \"\
+          Never\",\n                    \"initContainers\": [{\n                 \
+          \       \"name\": \"fetch-source\",\n                        \"image\":\
+          \ \"alpine/git:2.45.2\",\n                        \"command\": [\"sh\",\
+          \ \"-c\"],\n                        \"args\": [\n                      \
+          \      \"git clone --depth 1 --branch \\\"${GIT_REF}\\\" \"\n          \
+          \                  \"\\\"${GIT_REPOSITORY}\\\" /workspace/repo\"\n     \
+          \                   ],\n                        \"env\": [\n           \
+          \                 {\"name\": \"GIT_REF\", \"value\": git_ref},\n       \
+          \                     {\"name\": \"GIT_REPOSITORY\", \"value\": git_repository},\n\
+          \                        ],\n                        \"volumeMounts\": [\n\
+          \                            {\"name\": \"workspace\", \"mountPath\": \"\
+          /workspace\"}\n                        ],\n                    }],\n   \
+          \                 \"containers\": [{\n                        \"name\":\
+          \ \"kaniko\",\n                        \"image\": \"gcr.io/kaniko-project/executor:v1.23.2\"\
+          ,\n                        \"args\": [\n                            \"--context=dir:///workspace/repo/Day\
+          \ 10\",\n                            \"--dockerfile=/workspace/repo/Day\
+          \ 10/Dockerfile\",\n                            f\"--destination={image_reference}\"\
+          ,\n                            \"--snapshotMode=redo\",\n              \
+          \              \"--use-new-run\",\n                            \"--cache=true\"\
+          ,\n                        ],\n                        \"volumeMounts\"\
+          : [\n                            {\"name\": \"workspace\", \"mountPath\"\
+          : \"/workspace\"},\n                            {\n                    \
+          \            \"name\": \"docker-config\",\n                            \
+          \    \"mountPath\": \"/kaniko/.docker\",\n                            },\n\
+          \                        ],\n                    }],\n                 \
+          \   \"volumes\": [\n                        {\"name\": \"workspace\", \"\
+          emptyDir\": {}},\n                        {\n                          \
+          \  \"name\": \"docker-config\",\n                            \"secret\"\
+          : {\n                                \"secretName\": docker_config_secret,\n\
+          \                                \"items\": [\n                        \
+          \            {\n                                        \"key\": \".dockerconfigjson\"\
+          ,\n                                        \"path\": \"config.json\",\n\
+          \                                    }\n                               \
+          \ ],\n                            },\n                        },\n     \
+          \               ],\n                },\n            },\n        },\n   \
+          \ }\n\n    print(f\"Starting in-cluster Kaniko build for {image_reference}\"\
+          )\n    batch_api.create_namespaced_job(build_namespace, job_body)\n    wait_for_job(batch_api,\
+          \ core_api, build_namespace, job_name)\n    print(f\"Docker image build\
+          \ and push completed: {image_reference}\")\n    return image_reference\n\
           \n"
+        image: python:3.11-slim
+    exec-deploy-kserve:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - deploy_kserve
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kubernetes==29.0.0'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.15.2'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef deploy_kserve(\n    image_reference: str,\n    inference_service_name:\
+          \ str,\n    inference_namespace: str,\n    image_pull_secret: str,\n) ->\
+          \ str:\n    import time\n    from kubernetes import client, config\n\n \
+          \   config.load_incluster_config()\n    custom_api = client.CustomObjectsApi()\n\
+          \n    body = {\n        \"apiVersion\": \"serving.kserve.io/v1beta1\",\n\
+          \        \"kind\": \"InferenceService\",\n        \"metadata\": {\n    \
+          \        \"name\": inference_service_name,\n            \"namespace\": inference_namespace,\n\
+          \        },\n        \"spec\": {\n            \"predictor\": {\n       \
+          \         \"minReplicas\": 1,\n                \"imagePullSecrets\": [{\"\
+          name\": image_pull_secret}],\n                \"containers\": [{\n     \
+          \               \"name\": \"kserve-container\",\n                    \"\
+          image\": image_reference,\n                    \"imagePullPolicy\": \"Always\"\
+          ,\n                    \"ports\": [\n                        {\n       \
+          \                     \"name\": \"http1\",\n                           \
+          \ \"containerPort\": 8080,\n                            \"protocol\": \"\
+          TCP\",\n                        }\n                    ],\n            \
+          \        \"resources\": {\n                        \"requests\": {\"cpu\"\
+          : \"250m\", \"memory\": \"512Mi\"},\n                        \"limits\"\
+          : {\"cpu\": \"1\", \"memory\": \"1Gi\"},\n                    },\n     \
+          \           }],\n            }\n        },\n    }\n\n    group = \"serving.kserve.io\"\
+          \n    version = \"v1beta1\"\n    plural = \"inferenceservices\"\n\n    try:\n\
+          \        custom_api.get_namespaced_custom_object(\n            group, version,\
+          \ inference_namespace, plural, inference_service_name\n        )\n     \
+          \   custom_api.patch_namespaced_custom_object(\n            group,\n   \
+          \         version,\n            inference_namespace,\n            plural,\n\
+          \            inference_service_name,\n            body,\n        )\n   \
+          \     print(f\"Updated existing InferenceService {inference_service_name}.\"\
+          )\n    except client.exceptions.ApiException as error:\n        if error.status\
+          \ != 404:\n            raise\n        custom_api.create_namespaced_custom_object(\n\
+          \            group, version, inference_namespace, plural, body\n       \
+          \ )\n        print(f\"Created InferenceService {inference_service_name}.\"\
+          )\n\n    deadline = time.time() + 600\n    while time.time() < deadline:\n\
+          \        service = custom_api.get_namespaced_custom_object(\n          \
+          \  group, version, inference_namespace, plural, inference_service_name\n\
+          \        )\n        conditions = service.get(\"status\", {}).get(\"conditions\"\
+          , [])\n        ready = next(\n            (item for item in conditions if\
+          \ item.get(\"type\") == \"Ready\"), None\n        )\n        if ready and\
+          \ ready.get(\"status\") == \"True\":\n            print(\"KServe InferenceService\
+          \ is Ready.\")\n            return \"KSERVE_READY\"\n        if ready and\
+          \ ready.get(\"status\") == \"False\":\n            reason = ready.get(\"\
+          reason\", \"Unknown\")\n            message = ready.get(\"message\", \"\
+          No status message supplied.\")\n            print(f\"KServe readiness: {reason}:\
+          \ {message}\")\n        time.sleep(10)\n\n    raise TimeoutError(\n    \
+          \    f\"InferenceService {inference_service_name} did not become Ready \"\
+          \n        \"within 10 minutes.\"\n    )\n\n"
+        image: python:3.11-slim
+    exec-make-image-available:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - make_image_available
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kubernetes==29.0.0'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.15.2'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef make_image_available(\n    image_reference: str,\n    docker_config_secret:\
+          \ str,\n    build_namespace: str,\n) -> str:\n    import time\n    import\
+          \ uuid\n    from kubernetes import client, config\n\n    # Wait for the\
+          \ registry-inspection Job and display its output.\n    def wait_for_job(batch_api,\
+          \ core_api, namespace, job_name, timeout_seconds=300):\n        deadline\
+          \ = time.time() + timeout_seconds\n        while time.time() < deadline:\n\
+          \            job = batch_api.read_namespaced_job(job_name, namespace)\n\
+          \            if job.status.succeeded:\n                pods = core_api.list_namespaced_pod(\n\
+          \                    namespace, label_selector=f\"job-name={job_name}\"\n\
+          \                ).items\n                if pods:\n                   \
+          \ print(core_api.read_namespaced_pod_log(\n                        pods[0].metadata.name,\
+          \ namespace\n                    ))\n                return\n          \
+          \  if job.status.failed:\n                pods = core_api.list_namespaced_pod(\n\
+          \                    namespace, label_selector=f\"job-name={job_name}\"\n\
+          \                ).items\n                if pods:\n                   \
+          \ print(core_api.read_namespaced_pod_log(\n                        pods[0].metadata.name,\
+          \ namespace\n                    ))\n                raise RuntimeError(\"\
+          Registry image verification failed.\")\n            time.sleep(5)\n    \
+          \    raise TimeoutError(\"Timed out checking the pushed image.\")\n\n  \
+          \  config.load_incluster_config()\n    batch_api = client.BatchV1Api()\n\
+          \    core_api = client.CoreV1Api()\n    job_name = f\"verify-image-{uuid.uuid4().hex[:8]}\"\
+          \n\n    job_body = {\n        \"apiVersion\": \"batch/v1\",\n        \"\
+          kind\": \"Job\",\n        \"metadata\": {\"name\": job_name, \"namespace\"\
+          : build_namespace},\n        \"spec\": {\n            \"backoffLimit\":\
+          \ 0,\n            \"ttlSecondsAfterFinished\": 3600,\n            \"template\"\
+          : {\n                \"spec\": {\n                    \"restartPolicy\"\
+          : \"Never\",\n                    \"containers\": [{\n                 \
+          \       \"name\": \"crane\",\n                        \"image\": \"gcr.io/go-containerregistry/crane:debug\"\
+          ,\n                        \"command\": [\"/ko-app/crane\", \"manifest\"\
+          , image_reference],\n                        \"volumeMounts\": [\n     \
+          \                       {\"name\": \"docker-config\", \"mountPath\": \"\
+          /root/.docker\"}\n                        ],\n                    }],\n\
+          \                    \"volumes\": [{\n                        \"name\":\
+          \ \"docker-config\",\n                        \"secret\": {\n          \
+          \                  \"secretName\": docker_config_secret,\n             \
+          \               \"items\": [\n                                {\n      \
+          \                              \"key\": \".dockerconfigjson\",\n       \
+          \                             \"path\": \"config.json\",\n             \
+          \                   }\n                            ],\n                \
+          \        },\n                    }],\n                }\n            },\n\
+          \        },\n    }\n\n    batch_api.create_namespaced_job(build_namespace,\
+          \ job_body)\n    wait_for_job(batch_api, core_api, build_namespace, job_name)\n\
+          \    print(f\"Registry manifest verified: {image_reference}\")\n    return\
+          \ \"IMAGE_AVAILABLE_IN_REGISTRY\"\n\n"
         image: python:3.11-slim
     exec-run-unit-tests:
       container:
@@ -84,7 +358,7 @@ deploymentSpec:
         - -c
         - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
           \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
-          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.15.2'\
           \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
           $0\" \"$@\"\n"
         - sh
@@ -98,58 +372,52 @@ deploymentSpec:
 
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
-          \ *\n\ndef run_unit_tests() -> str:\n\n    import math\n\n    # Validate\
-          \ that an incoming network event contains all required features.\n    def\
-          \ validate_features(features):\n\n        required_features = [\n      \
-          \      \"destination_port\",\n            \"bytes_transferred\",\n     \
-          \       \"connection_count\",\n            \"failed_logins\",\n        \
-          \    \"api_requests_per_minute\"\n        ]\n\n        if not isinstance(features,\
-          \ dict):\n            raise ValueError(\"Features must be a dictionary.\"\
-          )\n\n        missing_features = [\n            name for name in required_features\n\
-          \            if name not in features\n        ]\n\n        if missing_features:\n\
-          \            raise ValueError(\n                f\"Missing features: {missing_features}\"\
-          \n            )\n\n        for name in required_features:\n            value\
-          \ = features[name]\n\n            if isinstance(value, bool):\n        \
-          \        raise ValueError(\n                    f\"{name} must be numeric.\"\
-          \n                )\n\n            if not isinstance(value, (int, float)):\n\
-          \                raise ValueError(\n                    f\"{name} must be\
-          \ numeric.\"\n                )\n\n            if not math.isfinite(float(value)):\n\
-          \                raise ValueError(\n                    f\"{name} must be\
-          \ finite.\"\n                )\n\n            if value < 0:\n          \
-          \      raise ValueError(\n                    f\"{name} cannot be negative.\"\
-          \n                )\n\n        if not 0 <= features[\"destination_port\"\
-          ] <= 65535:\n            raise ValueError(\"Invalid destination port.\"\
-          )\n\n        return True\n\n    # Verify that valid network activity passes\
-          \ feature validation.\n    def test_valid_features():\n\n        sample\
+          \ *\n\ndef run_unit_tests() -> str:\n    import math\n\n    # Validate one\
+          \ network event against the five required model features.\n    def validate_features(features):\n\
+          \        required_features = [\n            \"destination_port\",\n    \
+          \        \"bytes_transferred\",\n            \"connection_count\",\n   \
+          \         \"failed_logins\",\n            \"api_requests_per_minute\",\n\
+          \        ]\n        if not isinstance(features, dict):\n            raise\
+          \ ValueError(\"Features must be a dictionary.\")\n        missing = [name\
+          \ for name in required_features if name not in features]\n        if missing:\n\
+          \            raise ValueError(f\"Missing features: {missing}\")\n      \
+          \  for name in required_features:\n            value = features[name]\n\
+          \            if isinstance(value, bool) or not isinstance(value, (int, float)):\n\
+          \                raise ValueError(f\"{name} must be numeric.\")\n      \
+          \      if not math.isfinite(float(value)):\n                raise ValueError(f\"\
+          {name} must be finite.\")\n            if value < 0:\n                raise\
+          \ ValueError(f\"{name} cannot be negative.\")\n        if not 0 <= features[\"\
+          destination_port\"] <= 65535:\n            raise ValueError(\"Invalid destination\
+          \ port.\")\n        return True\n\n    # Confirm that a valid network event\
+          \ passes the feature checks.\n    def test_valid_features():\n        sample\
           \ = {\n            \"destination_port\": 443,\n            \"bytes_transferred\"\
           : 1200,\n            \"connection_count\": 5,\n            \"failed_logins\"\
-          : 0,\n            \"api_requests_per_minute\": 20\n        }\n\n       \
-          \ assert validate_features(sample) is True\n\n    # Verify that missing\
-          \ network features are rejected.\n    def test_missing_features():\n\n \
-          \       sample = {\n            \"destination_port\": 443,\n           \
-          \ \"bytes_transferred\": 1200\n        }\n\n        try:\n            validate_features(sample)\n\
-          \        except ValueError:\n            return\n\n        raise AssertionError(\n\
-          \            \"Missing features were not rejected.\"\n        )\n\n    #\
-          \ Verify that negative feature values are rejected.\n    def test_negative_features():\n\
-          \n        sample = {\n            \"destination_port\": 443,\n         \
-          \   \"bytes_transferred\": 1200,\n            \"connection_count\": 5,\n\
-          \            \"failed_logins\": -1,\n            \"api_requests_per_minute\"\
-          : 20\n        }\n\n        try:\n            validate_features(sample)\n\
-          \        except ValueError:\n            return\n\n        raise AssertionError(\n\
-          \            \"Negative features were not rejected.\"\n        )\n\n   \
-          \ # Verify that infinite feature values are rejected.\n    def test_non_finite_features():\n\
-          \n        sample = {\n            \"destination_port\": 443,\n         \
-          \   \"bytes_transferred\": float(\"inf\"),\n            \"connection_count\"\
-          : 5,\n            \"failed_logins\": 0,\n            \"api_requests_per_minute\"\
-          : 20\n        }\n\n        try:\n            validate_features(sample)\n\
-          \        except ValueError:\n            return\n\n        raise AssertionError(\n\
-          \            \"Non-finite feature values were not rejected.\"\n        )\n\
-          \n    print(\"Starting network feature unit tests.\")\n\n    test_valid_features()\n\
-          \    print(\"PASS: Valid network features.\")\n\n    test_missing_features()\n\
-          \    print(\"PASS: Missing feature validation.\")\n\n    test_negative_features()\n\
-          \    print(\"PASS: Negative feature validation.\")\n\n    test_non_finite_features()\n\
-          \    print(\"PASS: Non-finite feature validation.\")\n\n    print(\"All\
-          \ unit tests passed.\")\n\n    return \"UNIT_TESTS_PASSED\"\n\n"
+          : 0,\n            \"api_requests_per_minute\": 20,\n        }\n        assert\
+          \ validate_features(sample) is True\n\n    # Confirm that missing feature\
+          \ fields are rejected.\n    def test_missing_features():\n        try:\n\
+          \            validate_features({\"destination_port\": 443})\n        except\
+          \ ValueError:\n            return\n        raise AssertionError(\"Missing\
+          \ features were not rejected.\")\n\n    # Confirm that negative feature\
+          \ values are rejected.\n    def test_negative_features():\n        sample\
+          \ = {\n            \"destination_port\": 443,\n            \"bytes_transferred\"\
+          : 1200,\n            \"connection_count\": 5,\n            \"failed_logins\"\
+          : -1,\n            \"api_requests_per_minute\": 20,\n        }\n       \
+          \ try:\n            validate_features(sample)\n        except ValueError:\n\
+          \            return\n        raise AssertionError(\"Negative features were\
+          \ not rejected.\")\n\n    # Confirm that non-finite feature values are rejected.\n\
+          \    def test_non_finite_features():\n        sample = {\n            \"\
+          destination_port\": 443,\n            \"bytes_transferred\": float(\"inf\"\
+          ),\n            \"connection_count\": 5,\n            \"failed_logins\"\
+          : 0,\n            \"api_requests_per_minute\": 20,\n        }\n        try:\n\
+          \            validate_features(sample)\n        except ValueError:\n   \
+          \         return\n        raise AssertionError(\"Non-finite feature values\
+          \ were not rejected.\")\n\n    print(\"Starting network feature unit tests.\"\
+          )\n    test_valid_features()\n    print(\"PASS: Valid network features.\"\
+          )\n    test_missing_features()\n    print(\"PASS: Missing feature validation.\"\
+          )\n    test_negative_features()\n    print(\"PASS: Negative feature validation.\"\
+          )\n    test_non_finite_features()\n    print(\"PASS: Non-finite feature\
+          \ validation.\")\n    print(\"All unit tests passed.\")\n    return \"UNIT_TESTS_PASSED\"\
+          \n\n"
         image: python:3.11-slim
     exec-validate-model-contract:
       container:
@@ -163,7 +431,7 @@ deploymentSpec:
         - -c
         - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
           \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
-          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.15.2'\
           \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
           $0\" \"$@\"\n"
         - sh
@@ -177,63 +445,180 @@ deploymentSpec:
 
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
-          \ *\n\ndef validate_model_contract(\n    feature_names: List[str],\n   \
-          \ threshold: float\n) -> str:\n\n    import math\n\n    expected_features\
-          \ = [\n        \"destination_port\",\n        \"bytes_transferred\",\n \
-          \       \"connection_count\",\n        \"failed_logins\",\n        \"api_requests_per_minute\"\
-          \n    ]\n\n    print(\"Starting model contract validation.\")\n\n    # Check\
-          \ that the model contains exactly the expected feature names.\n    def validate_feature_schema():\n\
-          \n        if not isinstance(feature_names, list):\n            raise ValueError(\n\
-          \                \"Model features must be a list.\"\n            )\n\n \
-          \       if len(feature_names) != len(expected_features):\n            raise\
-          \ ValueError(\n                \"Unexpected number of model features.\"\n\
-          \            )\n\n        if len(set(feature_names)) != len(feature_names):\n\
-          \            raise ValueError(\n                \"Duplicate model features\
-          \ detected.\"\n            )\n\n        if set(feature_names) != set(expected_features):\n\
-          \            raise ValueError(\n                \"Model feature schema does\
-          \ not match expectations.\"\n            )\n\n    # Check that the anomaly\
-          \ threshold is a valid positive number.\n    def validate_threshold():\n\
-          \n        if isinstance(threshold, bool):\n            raise ValueError(\n\
-          \                \"Model threshold must be numeric.\"\n            )\n\n\
-          \        if not math.isfinite(threshold):\n            raise ValueError(\n\
-          \                \"Model threshold must be finite.\"\n            )\n\n\
-          \        if threshold <= 0:\n            raise ValueError(\n           \
-          \     \"Model threshold must be positive.\"\n            )\n\n    validate_feature_schema()\n\
-          \    print(\"PASS: Model feature schema.\")\n\n    validate_threshold()\n\
-          \    print(\"PASS: Model anomaly threshold.\")\n\n    print(\"Model contract\
-          \ validation completed successfully.\")\n\n    return \"MODEL_VALIDATION_PASSED\"\
-          \n\n"
+          \ *\n\ndef validate_model_contract(feature_names: List[str], threshold:\
+          \ float) -> str:\n    import math\n\n    expected_features = [\n       \
+          \ \"destination_port\",\n        \"bytes_transferred\",\n        \"connection_count\"\
+          ,\n        \"failed_logins\",\n        \"api_requests_per_minute\",\n  \
+          \  ]\n    print(\"Starting model contract validation.\")\n    if len(feature_names)\
+          \ != len(expected_features):\n        raise ValueError(\"Unexpected number\
+          \ of model features.\")\n    if len(set(feature_names)) != len(feature_names):\n\
+          \        raise ValueError(\"Duplicate model features detected.\")\n    if\
+          \ set(feature_names) != set(expected_features):\n        raise ValueError(\n\
+          \            f\"Model feature schema mismatch. Expected {expected_features};\
+          \ got {feature_names}.\"\n        )\n    if isinstance(threshold, bool)\
+          \ or not math.isfinite(float(threshold)):\n        raise ValueError(\"Model\
+          \ threshold must be a finite number.\")\n    if threshold <= 0:\n      \
+          \  raise ValueError(\"Model threshold must be positive.\")\n    print(\"\
+          PASS: Model feature schema.\")\n    print(\"PASS: Model anomaly threshold.\"\
+          )\n    return \"MODEL_VALIDATION_PASSED\"\n\n"
+        image: python:3.11-slim
+    exec-verify-deployment:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - verify_deployment
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kubernetes==29.0.0'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.15.2'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef verify_deployment(\n    inference_service_name: str,\n    inference_namespace:\
+          \ str,\n    verification_namespace: str,\n) -> str:\n    import time\n \
+          \   import uuid\n    from kubernetes import client, config\n\n    # Wait\
+          \ for the prediction-test Job and print its request and response logs.\n\
+          \    def wait_for_job(batch_api, core_api, namespace, job_name, timeout_seconds=300):\n\
+          \        deadline = time.time() + timeout_seconds\n        while time.time()\
+          \ < deadline:\n            job = batch_api.read_namespaced_job(job_name,\
+          \ namespace)\n            if job.status.succeeded:\n                pods\
+          \ = core_api.list_namespaced_pod(\n                    namespace, label_selector=f\"\
+          job-name={job_name}\"\n                ).items\n                if pods:\n\
+          \                    print(\n                        core_api.read_namespaced_pod_log(\n\
+          \                            pods[0].metadata.name, namespace\n        \
+          \                )\n                    )\n                return\n    \
+          \        if job.status.failed:\n                pods = core_api.list_namespaced_pod(\n\
+          \                    namespace, label_selector=f\"job-name={job_name}\"\n\
+          \                ).items\n                if pods:\n                   \
+          \ print(\n                        core_api.read_namespaced_pod_log(\n  \
+          \                          pods[0].metadata.name, namespace\n          \
+          \              )\n                    )\n                raise RuntimeError(\"\
+          KServe prediction verification failed.\")\n            time.sleep(5)\n \
+          \       raise TimeoutError(\"Timed out waiting for prediction verification.\"\
+          )\n\n    config.load_incluster_config()\n    batch_api = client.BatchV1Api()\n\
+          \    core_api = client.CoreV1Api()\n    job_name = f\"predict-check-{uuid.uuid4().hex[:8]}\"\
+          \n    service_host = (\n        f\"{inference_service_name}-predictor.\"\
+          \n        f\"{inference_namespace}.svc.cluster.local\"\n    )\n\n    normal_payload\
+          \ = (\n        '{\"instances\":[{\"destination_port\":443,\"bytes_transferred\"\
+          :1200,'\n        '\"connection_count\":5,\"failed_logins\":0,'\n       \
+          \ '\"api_requests_per_minute\":20}]}'\n    )\n    anomaly_payload = (\n\
+          \        '{\"instances\":[{\"destination_port\":23,\"bytes_transferred\"\
+          :95000,'\n        '\"connection_count\":85,\"failed_logins\":25,'\n    \
+          \    '\"api_requests_per_minute\":450}]}'\n    )\n\n    shell_script = (\n\
+          \        \"set -eu; \"\n        f\"URL='http://{service_host}/v1/models/\"\
+          \n        f\"{inference_service_name}:predict'; \"\n        f\"NORMAL=$(curl\
+          \ -fsS -H 'Content-Type: application/json' \"\n        f\"-d '{normal_payload}'\
+          \ \\\"$URL\\\"); \"\n        \"echo \\\"NORMAL RESPONSE: $NORMAL\\\"; \"\
+          \n        \"echo \\\"$NORMAL\\\" | grep -q NORMAL; \"\n        f\"ANOMALY=$(curl\
+          \ -fsS -H 'Content-Type: application/json' \"\n        f\"-d '{anomaly_payload}'\
+          \ \\\"$URL\\\"); \"\n        \"echo \\\"ANOMALY RESPONSE: $ANOMALY\\\";\
+          \ \"\n        \"echo \\\"$ANOMALY\\\" | grep -q ANOMALY; \"\n        \"\
+          echo 'PASS: Both KServe prediction checks succeeded.'\"\n    )\n\n    job_body\
+          \ = {\n        \"apiVersion\": \"batch/v1\",\n        \"kind\": \"Job\"\
+          ,\n        \"metadata\": {\n            \"name\": job_name,\n          \
+          \  \"namespace\": verification_namespace,\n        },\n        \"spec\"\
+          : {\n            \"backoffLimit\": 0,\n            \"ttlSecondsAfterFinished\"\
+          : 3600,\n            \"template\": {\n                \"spec\": {\n    \
+          \                \"restartPolicy\": \"Never\",\n                    \"containers\"\
+          : [{\n                        \"name\": \"prediction-check\",\n        \
+          \                \"image\": \"curlimages/curl:8.10.1\",\n              \
+          \          \"command\": [\"sh\", \"-c\", shell_script],\n              \
+          \      }],\n                }\n            },\n        },\n    }\n\n   \
+          \ batch_api.create_namespaced_job(verification_namespace, job_body)\n  \
+          \  wait_for_job(batch_api, core_api, verification_namespace, job_name)\n\
+          \    return \"DEPLOYMENT_AND_PREDICTIONS_VERIFIED\"\n\n"
         image: python:3.11-slim
 pipelineInfo:
-  description: Automated testing and model validation for the cyber-attack detection
-    application.
-  name: cyber-attack-detection-ci-cd
+  description: 'End-to-end CI/CD: unit tests, model contract validation, Docker build,
+    registry verification, KServe deployment, and prediction verification.'
+  name: cyber-attack-detection-full-ci-cd
 root:
   dag:
     tasks:
-      prepare-image-release:
-        cachingOptions:
-          enableCache: true
+      build-docker-image:
+        cachingOptions: {}
         componentRef:
-          name: comp-prepare-image-release
+          name: comp-build-docker-image
         dependentTasks:
         - validate-model-contract
         inputs:
           parameters:
+            build_namespace:
+              componentInputParameter: inference_namespace
+            docker_config_secret:
+              componentInputParameter: docker_config_secret
+            git_ref:
+              componentInputParameter: git_ref
+            git_repository:
+              componentInputParameter: git_repository
+            image_repository:
+              componentInputParameter: image_repository
             image_tag:
               componentInputParameter: image_tag
         taskInfo:
-          name: prepare-image-release
+          name: build-docker-image
+      deploy-kserve:
+        cachingOptions: {}
+        componentRef:
+          name: comp-deploy-kserve
+        dependentTasks:
+        - build-docker-image
+        - make-image-available
+        inputs:
+          parameters:
+            image_pull_secret:
+              componentInputParameter: docker_config_secret
+            image_reference:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: build-docker-image
+            inference_namespace:
+              componentInputParameter: inference_namespace
+            inference_service_name:
+              componentInputParameter: inference_service_name
+        taskInfo:
+          name: deploy-kserve
+      make-image-available:
+        cachingOptions: {}
+        componentRef:
+          name: comp-make-image-available
+        dependentTasks:
+        - build-docker-image
+        inputs:
+          parameters:
+            build_namespace:
+              componentInputParameter: inference_namespace
+            docker_config_secret:
+              componentInputParameter: docker_config_secret
+            image_reference:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: build-docker-image
+        taskInfo:
+          name: make-image-available
       run-unit-tests:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-run-unit-tests
         taskInfo:
           name: run-unit-tests
       validate-model-contract:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-validate-model-contract
         dependentTasks:
@@ -246,8 +631,28 @@ root:
               componentInputParameter: threshold
         taskInfo:
           name: validate-model-contract
+      verify-deployment:
+        cachingOptions: {}
+        componentRef:
+          name: comp-verify-deployment
+        dependentTasks:
+        - deploy-kserve
+        inputs:
+          parameters:
+            inference_namespace:
+              componentInputParameter: inference_namespace
+            inference_service_name:
+              componentInputParameter: inference_service_name
+            verification_namespace:
+              componentInputParameter: verification_namespace
+        taskInfo:
+          name: verify-deployment
   inputDefinitions:
     parameters:
+      docker_config_secret:
+        defaultValue: dockerhub-credentials
+        isOptional: true
+        parameterType: STRING
       feature_names:
         defaultValue:
         - destination_port
@@ -257,13 +662,37 @@ root:
         - api_requests_per_minute
         isOptional: true
         parameterType: LIST
+      git_ref:
+        defaultValue: feature/Day11
+        isOptional: true
+        parameterType: STRING
+      git_repository:
+        defaultValue: https://github.com/ranashivam/real-time-cyber-attack-detection-mlops.git
+        isOptional: true
+        parameterType: STRING
+      image_repository:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
       image_tag:
         defaultValue: day11-v1.0.0
+        isOptional: true
+        parameterType: STRING
+      inference_namespace:
+        defaultValue: kubeflow-user-example-com
+        isOptional: true
+        parameterType: STRING
+      inference_service_name:
+        defaultValue: cyber-attack-model
         isOptional: true
         parameterType: STRING
       threshold:
         defaultValue: 1.316508753136059
         isOptional: true
         parameterType: NUMBER_DOUBLE
+      verification_namespace:
+        defaultValue: kubeflow-user-example-com
+        isOptional: true
+        parameterType: STRING
 schemaVersion: 2.1.0
-sdkVersion: kfp-2.4.0
+sdkVersion: kfp-2.15.2
