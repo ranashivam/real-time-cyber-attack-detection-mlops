@@ -1,3 +1,4 @@
+
 """Kubeflow components for the six-stage cyber-attack ML CI/CD workflow."""
 
 from typing import List
@@ -448,7 +449,7 @@ def deploy_kserve(
     )
 
 
-# Run normal and anomalous prediction requests against the ready Knative revision.
+# Verify predictions by port-forwarding directly to the ready predictor pod.
 @dsl.component(
     base_image="python:3.11-slim",
     packages_to_install=["kubernetes==29.0.0"],
@@ -459,76 +460,115 @@ def verify_deployment(
     verification_namespace: str,
 ) -> str:
     import time
-    import uuid
     from kubernetes import client, config
+    from kubernetes.stream import portforward
 
-    # Wait for the prediction-test Job and print its request and response logs.
-    def wait_for_job(batch_api, core_api, namespace, job_name, timeout_seconds=300):
+    # Find a running and ready predictor pod belonging to this InferenceService.
+    def find_ready_predictor_pod(core_api, namespace, service_name, timeout_seconds=300):
         deadline = time.time() + timeout_seconds
+        selector = f"serving.kserve.io/inferenceservice={service_name},component=predictor"
         while time.time() < deadline:
-            job = batch_api.read_namespaced_job(job_name, namespace)
-            if job.status.succeeded:
-                pods = core_api.list_namespaced_pod(
-                    namespace, label_selector=f"job-name={job_name}"
-                ).items
-                if pods:
-                    print(
-                        core_api.read_namespaced_pod_log(
-                            pods[0].metadata.name, namespace
-                        )
-                    )
-                return
-            if job.status.failed:
-                pods = core_api.list_namespaced_pod(
-                    namespace, label_selector=f"job-name={job_name}"
-                ).items
-                if pods:
-                    print(
-                        core_api.read_namespaced_pod_log(
-                            pods[0].metadata.name, namespace
-                        )
-                    )
-                raise RuntimeError("KServe prediction verification failed.")
+            pods = core_api.list_namespaced_pod(
+                namespace=namespace,
+                label_selector=selector,
+            ).items
+            for pod in pods:
+                if pod.status.phase != "Running":
+                    continue
+                statuses = pod.status.container_statuses or []
+                if statuses and all(item.ready for item in statuses):
+                    return pod.metadata.name
             time.sleep(5)
-        raise TimeoutError("Timed out waiting for prediction verification.")
+        raise TimeoutError(
+            f"No ready predictor pod found for InferenceService {service_name}."
+        )
 
-    # Resolve the latest ready revision from the KServe InferenceService status.
-    def get_ready_revision(custom_api, namespace, service_name):
-        service = custom_api.get_namespaced_custom_object(
-            "serving.kserve.io",
-            "v1beta1",
+    # Send one HTTP POST through a Kubernetes API port-forward socket.
+    def post_prediction(core_api, pod_name, namespace, service_name, payload):
+        path = f"/v1/models/{service_name}:predict"
+        body = payload.encode("utf-8")
+        forward = portforward(
+            core_api.connect_get_namespaced_pod_portforward,
+            pod_name,
             namespace,
-            "inferenceservices",
-            service_name,
+            ports="8080",
         )
-        status = service.get("status", {})
-        predictor_status = status.get("components", {}).get("predictor", {})
-        revision = (
-            predictor_status.get("latestReadyRevision")
-            or status.get("latestReadyRevisionName")
-        )
-        if not revision:
-            raise RuntimeError(
-                "KServe is Ready but its latest ready predictor revision "
-                "could not be found in InferenceService status."
+        connection = None
+        try:
+            connection = forward.socket(8080)
+            request = (
+                f"POST {path} HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n"
+                "\r\n"
+            ).encode("ascii") + body
+            connection.sendall(request)
+
+            response = bytearray()
+            expected_total = None
+            while True:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    break
+                response.extend(chunk)
+                header_end = response.find(b"\r\n\r\n")
+                if header_end >= 0 and expected_total is None:
+                    header_text = bytes(response[:header_end]).decode(
+                        "iso-8859-1", errors="replace"
+                    )
+                    for line in header_text.split("\r\n")[1:]:
+                        if line.lower().startswith("content-length:"):
+                            content_length = int(line.split(":", 1)[1].strip())
+                            expected_total = header_end + 4 + content_length
+                            break
+                if expected_total is not None and len(response) >= expected_total:
+                    break
+
+            header_end = response.find(b"\r\n\r\n")
+            if header_end < 0:
+                raise RuntimeError("Predictor returned an invalid HTTP response.")
+            headers = bytes(response[:header_end]).decode(
+                "iso-8859-1", errors="replace"
             )
-        return revision
+            status_line = headers.split("\r\n", 1)[0]
+            try:
+                status_code = int(status_line.split()[1])
+            except (IndexError, ValueError) as error:
+                raise RuntimeError(
+                    f"Could not parse predictor HTTP status: {status_line}"
+                ) from error
+            response_body = bytes(response[header_end + 4:]).decode(
+                "utf-8", errors="replace"
+            )
+            if status_code < 200 or status_code >= 300:
+                raise RuntimeError(
+                    f"Predictor returned HTTP {status_code}: {response_body}"
+                )
+            return response_body
+        finally:
+            if connection is not None:
+                connection.close()
+            forward.close()
+
+    # Check that a prediction response contains the expected classification.
+    def assert_prediction(response_text, expected_label):
+        if expected_label not in response_text:
+            raise RuntimeError(
+                f"Expected {expected_label} in prediction response, got: {response_text}"
+            )
 
     config.load_incluster_config()
-    batch_api = client.BatchV1Api()
     core_api = client.CoreV1Api()
-    custom_api = client.CustomObjectsApi()
-    job_name = f"predict-check-{uuid.uuid4().hex[:8]}"
 
-    # Use the revision-specific Kubernetes Service to bypass the
-    # cluster-local-gateway alias that returned Envoy HTTP 403 responses.
-    ready_revision = get_ready_revision(
-        custom_api, inference_namespace, inference_service_name
+    # Select the actual ready pod instead of routing through Knative Services.
+    predictor_pod = find_ready_predictor_pod(
+        core_api,
+        inference_namespace,
+        inference_service_name,
     )
-    service_host = (
-        f"{ready_revision}.{inference_namespace}.svc.cluster.local"
-    )
-    print(f"Verifying ready KServe revision directly: {service_host}")
+    print(f"Using direct Kubernetes port-forward to predictor pod: {predictor_pod}")
 
     normal_payload = (
         '{"instances":[{"destination_port":443,"bytes_transferred":1200,'
@@ -541,44 +581,27 @@ def verify_deployment(
         '"api_requests_per_minute":450}]}'
     )
 
-    shell_script = (
-        "set -eu; "
-        f"URL='http://{service_host}/v1/models/"
-        f"{inference_service_name}:predict'; "
-        f"NORMAL=$(curl -fsS -H 'Content-Type: application/json' "
-        f"-d '{normal_payload}' \"$URL\"); "
-        "echo \"NORMAL RESPONSE: $NORMAL\"; "
-        "echo \"$NORMAL\" | grep -q NORMAL; "
-        f"ANOMALY=$(curl -fsS -H 'Content-Type: application/json' "
-        f"-d '{anomaly_payload}' \"$URL\"); "
-        "echo \"ANOMALY RESPONSE: $ANOMALY\"; "
-        "echo \"$ANOMALY\" | grep -q ANOMALY; "
-        "echo 'PASS: Both KServe prediction checks succeeded.'"
+    # Verify that ordinary network traffic is classified as NORMAL.
+    normal_response = post_prediction(
+        core_api,
+        predictor_pod,
+        inference_namespace,
+        inference_service_name,
+        normal_payload,
     )
+    print(f"NORMAL RESPONSE: {normal_response}")
+    assert_prediction(normal_response, "NORMAL")
 
-    job_body = {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": job_name,
-            "namespace": verification_namespace,
-        },
-        "spec": {
-            "backoffLimit": 0,
-            "ttlSecondsAfterFinished": 3600,
-            "template": {
-                "spec": {
-                    "restartPolicy": "Never",
-                    "containers": [{
-                        "name": "prediction-check",
-                        "image": "curlimages/curl:8.10.1",
-                        "command": ["sh", "-c", shell_script],
-                    }],
-                }
-            },
-        },
-    }
+    # Verify that suspicious network traffic is classified as ANOMALY.
+    anomaly_response = post_prediction(
+        core_api,
+        predictor_pod,
+        inference_namespace,
+        inference_service_name,
+        anomaly_payload,
+    )
+    print(f"ANOMALY RESPONSE: {anomaly_response}")
+    assert_prediction(anomaly_response, "ANOMALY")
 
-    batch_api.create_namespaced_job(verification_namespace, job_body)
-    wait_for_job(batch_api, core_api, verification_namespace, job_name)
+    print("PASS: Both KServe prediction checks succeeded through direct pod port-forward.")
     return "DEPLOYMENT_AND_PREDICTIONS_VERIFIED"
