@@ -1,0 +1,269 @@
+# PIPELINE DEFINITION
+# Name: cyber-attack-detection-ci-cd
+# Description: Automated testing and model validation for the cyber-attack detection application.
+# Inputs:
+#    feature_names: list [Default: ['destination_port', 'bytes_transferred', 'connection_count', 'failed_logins', 'api_requests_per_minute']]
+#    image_tag: str [Default: 'day11-v1.0.0']
+#    threshold: float [Default: 1.316508753136059]
+components:
+  comp-prepare-image-release:
+    executorLabel: exec-prepare-image-release
+    inputDefinitions:
+      parameters:
+        image_tag:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-run-unit-tests:
+    executorLabel: exec-run-unit-tests
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-validate-model-contract:
+    executorLabel: exec-validate-model-contract
+    inputDefinitions:
+      parameters:
+        feature_names:
+          parameterType: LIST
+        threshold:
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-prepare-image-release:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - prepare_image_release
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef prepare_image_release(\n    image_tag: str\n) -> str:\n\n   \
+          \ if not image_tag or not image_tag.strip():\n        raise ValueError(\n\
+          \            \"Docker image tag cannot be empty.\"\n        )\n\n    image_reference\
+          \ = (\n        f\"dev.local/cyber-attack-kserve:{image_tag}\"\n    )\n\n\
+          \    print(\"Image release preparation completed.\")\n    print(f\"Approved\
+          \ image reference: {image_reference}\")\n\n    print(\n        \"The actual\
+          \ Docker build and local kind image loading \"\n        \"will be performed\
+          \ as a separate controlled operation.\"\n    )\n\n    return image_reference\n\
+          \n"
+        image: python:3.11-slim
+    exec-run-unit-tests:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - run_unit_tests
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef run_unit_tests() -> str:\n\n    import math\n\n    # Validate\
+          \ that an incoming network event contains all required features.\n    def\
+          \ validate_features(features):\n\n        required_features = [\n      \
+          \      \"destination_port\",\n            \"bytes_transferred\",\n     \
+          \       \"connection_count\",\n            \"failed_logins\",\n        \
+          \    \"api_requests_per_minute\"\n        ]\n\n        if not isinstance(features,\
+          \ dict):\n            raise ValueError(\"Features must be a dictionary.\"\
+          )\n\n        missing_features = [\n            name for name in required_features\n\
+          \            if name not in features\n        ]\n\n        if missing_features:\n\
+          \            raise ValueError(\n                f\"Missing features: {missing_features}\"\
+          \n            )\n\n        for name in required_features:\n            value\
+          \ = features[name]\n\n            if isinstance(value, bool):\n        \
+          \        raise ValueError(\n                    f\"{name} must be numeric.\"\
+          \n                )\n\n            if not isinstance(value, (int, float)):\n\
+          \                raise ValueError(\n                    f\"{name} must be\
+          \ numeric.\"\n                )\n\n            if not math.isfinite(float(value)):\n\
+          \                raise ValueError(\n                    f\"{name} must be\
+          \ finite.\"\n                )\n\n            if value < 0:\n          \
+          \      raise ValueError(\n                    f\"{name} cannot be negative.\"\
+          \n                )\n\n        if not 0 <= features[\"destination_port\"\
+          ] <= 65535:\n            raise ValueError(\"Invalid destination port.\"\
+          )\n\n        return True\n\n    # Verify that valid network activity passes\
+          \ feature validation.\n    def test_valid_features():\n\n        sample\
+          \ = {\n            \"destination_port\": 443,\n            \"bytes_transferred\"\
+          : 1200,\n            \"connection_count\": 5,\n            \"failed_logins\"\
+          : 0,\n            \"api_requests_per_minute\": 20\n        }\n\n       \
+          \ assert validate_features(sample) is True\n\n    # Verify that missing\
+          \ network features are rejected.\n    def test_missing_features():\n\n \
+          \       sample = {\n            \"destination_port\": 443,\n           \
+          \ \"bytes_transferred\": 1200\n        }\n\n        try:\n            validate_features(sample)\n\
+          \        except ValueError:\n            return\n\n        raise AssertionError(\n\
+          \            \"Missing features were not rejected.\"\n        )\n\n    #\
+          \ Verify that negative feature values are rejected.\n    def test_negative_features():\n\
+          \n        sample = {\n            \"destination_port\": 443,\n         \
+          \   \"bytes_transferred\": 1200,\n            \"connection_count\": 5,\n\
+          \            \"failed_logins\": -1,\n            \"api_requests_per_minute\"\
+          : 20\n        }\n\n        try:\n            validate_features(sample)\n\
+          \        except ValueError:\n            return\n\n        raise AssertionError(\n\
+          \            \"Negative features were not rejected.\"\n        )\n\n   \
+          \ # Verify that infinite feature values are rejected.\n    def test_non_finite_features():\n\
+          \n        sample = {\n            \"destination_port\": 443,\n         \
+          \   \"bytes_transferred\": float(\"inf\"),\n            \"connection_count\"\
+          : 5,\n            \"failed_logins\": 0,\n            \"api_requests_per_minute\"\
+          : 20\n        }\n\n        try:\n            validate_features(sample)\n\
+          \        except ValueError:\n            return\n\n        raise AssertionError(\n\
+          \            \"Non-finite feature values were not rejected.\"\n        )\n\
+          \n    print(\"Starting network feature unit tests.\")\n\n    test_valid_features()\n\
+          \    print(\"PASS: Valid network features.\")\n\n    test_missing_features()\n\
+          \    print(\"PASS: Missing feature validation.\")\n\n    test_negative_features()\n\
+          \    print(\"PASS: Negative feature validation.\")\n\n    test_non_finite_features()\n\
+          \    print(\"PASS: Non-finite feature validation.\")\n\n    print(\"All\
+          \ unit tests passed.\")\n\n    return \"UNIT_TESTS_PASSED\"\n\n"
+        image: python:3.11-slim
+    exec-validate-model-contract:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - validate_model_contract
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef validate_model_contract(\n    feature_names: List[str],\n   \
+          \ threshold: float\n) -> str:\n\n    import math\n\n    expected_features\
+          \ = [\n        \"destination_port\",\n        \"bytes_transferred\",\n \
+          \       \"connection_count\",\n        \"failed_logins\",\n        \"api_requests_per_minute\"\
+          \n    ]\n\n    print(\"Starting model contract validation.\")\n\n    # Check\
+          \ that the model contains exactly the expected feature names.\n    def validate_feature_schema():\n\
+          \n        if not isinstance(feature_names, list):\n            raise ValueError(\n\
+          \                \"Model features must be a list.\"\n            )\n\n \
+          \       if len(feature_names) != len(expected_features):\n            raise\
+          \ ValueError(\n                \"Unexpected number of model features.\"\n\
+          \            )\n\n        if len(set(feature_names)) != len(feature_names):\n\
+          \            raise ValueError(\n                \"Duplicate model features\
+          \ detected.\"\n            )\n\n        if set(feature_names) != set(expected_features):\n\
+          \            raise ValueError(\n                \"Model feature schema does\
+          \ not match expectations.\"\n            )\n\n    # Check that the anomaly\
+          \ threshold is a valid positive number.\n    def validate_threshold():\n\
+          \n        if isinstance(threshold, bool):\n            raise ValueError(\n\
+          \                \"Model threshold must be numeric.\"\n            )\n\n\
+          \        if not math.isfinite(threshold):\n            raise ValueError(\n\
+          \                \"Model threshold must be finite.\"\n            )\n\n\
+          \        if threshold <= 0:\n            raise ValueError(\n           \
+          \     \"Model threshold must be positive.\"\n            )\n\n    validate_feature_schema()\n\
+          \    print(\"PASS: Model feature schema.\")\n\n    validate_threshold()\n\
+          \    print(\"PASS: Model anomaly threshold.\")\n\n    print(\"Model contract\
+          \ validation completed successfully.\")\n\n    return \"MODEL_VALIDATION_PASSED\"\
+          \n\n"
+        image: python:3.11-slim
+pipelineInfo:
+  description: Automated testing and model validation for the cyber-attack detection
+    application.
+  name: cyber-attack-detection-ci-cd
+root:
+  dag:
+    tasks:
+      prepare-image-release:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-prepare-image-release
+        dependentTasks:
+        - validate-model-contract
+        inputs:
+          parameters:
+            image_tag:
+              componentInputParameter: image_tag
+        taskInfo:
+          name: prepare-image-release
+      run-unit-tests:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-run-unit-tests
+        taskInfo:
+          name: run-unit-tests
+      validate-model-contract:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-validate-model-contract
+        dependentTasks:
+        - run-unit-tests
+        inputs:
+          parameters:
+            feature_names:
+              componentInputParameter: feature_names
+            threshold:
+              componentInputParameter: threshold
+        taskInfo:
+          name: validate-model-contract
+  inputDefinitions:
+    parameters:
+      feature_names:
+        defaultValue:
+        - destination_port
+        - bytes_transferred
+        - connection_count
+        - failed_logins
+        - api_requests_per_minute
+        isOptional: true
+        parameterType: LIST
+      image_tag:
+        defaultValue: day11-v1.0.0
+        isOptional: true
+        parameterType: STRING
+      threshold:
+        defaultValue: 1.316508753136059
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.4.0
