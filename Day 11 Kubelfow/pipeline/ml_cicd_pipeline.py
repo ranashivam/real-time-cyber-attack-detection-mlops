@@ -25,7 +25,7 @@ from components.ci_components import (
 )
 def cyber_attack_ml_cicd_pipeline(
     image_repository: str = "",
-    image_tag: str = "day11-v1.0.0",
+    image_tag: str = "day11-v1.0.1",
     threshold: float = 1.316508753136059,
     feature_names: List[str] = [
         "destination_port",

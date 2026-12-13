@@ -89,8 +89,7 @@ kubectl get secret dockerhub-credentials
 # 8. VERIFY PIPELINE SERVICE ACCOUNT
 # ============================================================
 
-kubectl get serviceaccount pipeline-runner
-  -n kubeflow-user-example-com
+kubectl get serviceaccount pipeline-runner  -n kubeflow-user-example-com
 
 
 # ============================================================
@@ -109,8 +108,7 @@ kubectl apply -f k8s/pipeline-rbac.yaml
 
 # Verify:
 
-kubectl get role cyber-attack-cicd-role
-  -n kubeflow-user-example-com
+kubectl get role cyber-attack-cicd-role -n kubeflow-user-example-com
 
 kubectl get rolebinding cyber-attack-cicd-rolebinding
   -n kubeflow-user-example-com
