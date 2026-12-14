@@ -78,7 +78,6 @@ def evaluate_deployed_model(
     tracking_uri: str,
     tracking_run_id: str,
     evaluation_dataset_url: str,
-    feature_names: List[str],
 ) -> str:
     """Call the deployed KServe model on labelled CSV rows and log metrics."""
     import csv
@@ -123,6 +122,13 @@ def evaluate_deployed_model(
             },
         }
 
+    feature_names = [
+        "destination_port",
+        "bytes_transferred",
+        "connection_count",
+        "failed_logins",
+        "api_requests_per_minute",
+    ]
     required_columns = set(feature_names) | {"is_anomaly"}
     with urllib.request.urlopen(evaluation_dataset_url, timeout=30) as response:
         csv_text = response.read().decode("utf-8-sig")

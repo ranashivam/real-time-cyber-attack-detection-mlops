@@ -111,7 +111,6 @@ def cyber_attack_ml_cicd_pipeline(
         tracking_uri=mlflow_tracking_uri,
         tracking_run_id=tracking_task.output,
         evaluation_dataset_url=evaluation_dataset_url,
-        feature_names=feature_names,
     ).after(prediction_task)
     evaluation_task.set_caching_options(False)
 
