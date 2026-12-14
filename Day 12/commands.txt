@@ -1,0 +1,60 @@
+# VIDEO 12 — MLflow + Kubeflow (Windows Git Bash)
+# Run from the repository root. Start Docker Desktop and the existing MLflow server first.
+
+cd "/d/real-time-cyber-attack-detection-mlops/Day 12"
+
+# 1. Confirm the existing MLflow server is healthy on the Windows host.
+curl -sS http://localhost:5000/health
+
+# 2. Confirm a Kubernetes pod can reach the existing MLflow server.
+kubectl run mlflow-connectivity-test --rm -i --restart=Never --image=curlimages/curl:8.10.1 -- curl -sS --connect-timeout 5 http://host.docker.internal:5000/health
+
+# 3. Confirm the expected cluster and namespace.
+kubectl config current-context
+kubectl get nodes
+kubectl get pods -n kubeflow-user-example-com
+
+# 4. Apply the existing Day 11 pipeline RBAC only if it is not already present.
+kubectl apply -f k8s/pipeline-rbac.yaml
+kubectl get role cyber-attack-cicd-role -n kubeflow-user-example-com
+kubectl get rolebinding cyber-attack-cicd-rolebinding -n kubeflow-user-example-com
+
+# 5. Compile in isolated Python 3.11. This does not change host Python or MLflow versions.
+MSYS_NO_PATHCONV=1 docker run --rm \
+  -v "$(cygpath -m "$PWD"):/workspace" \
+  -w /workspace \
+  python:3.11-slim \
+  bash -c "pip install --no-cache-dir -r requirements.txt && python scripts/compile_pipeline.py"
+
+# 6. Confirm the YAML was generated.
+ls -lh compiled/cyber_attack_ml_cicd_pipeline.yaml
+
+# 7. Upload this YAML to Kubeflow as a NEW pipeline version.
+# Suggested pipeline version name: Video12-MLflow-Tracking
+
+# 8. SUCCESS RUN — use these parameters in Kubeflow.
+# image_repository: shivamrana28/cyber-attack-kserve
+# image_tag: day12-v1.0.0 (use a new tag if the source image is rebuilt)
+# threshold: 1.316508753136059
+# feature_names: destination_port, bytes_transferred, connection_count, failed_logins, api_requests_per_minute
+# git_repository: https://github.com/ranashivam/real-time-cyber-attack-detection-mlops.git
+# git_ref: feature/Day12
+# git_commit: paste the exact commit SHA pushed to feature/Day12, if available
+# docker_config_secret: dockerhub-credentials
+# inference_service_name: cyber-attack-model
+# inference_namespace: kubeflow-user-example-com
+# verification_namespace: kubeflow-user-example-com
+# mlflow_tracking_uri: http://host.docker.internal:5000
+# mlflow_experiment_name: Cyber-Attack-Detection-Kubeflow-CI-CD
+
+# 9. FAILURE DEMO — create a SECOND run using the same settings, but change ONE feature:
+# api_requests_per_minute -> invalid_feature
+# Unit tests should pass; model contract validation should fail and log the failure.
+# Image build, registry verification, KServe deployment, and prediction verification should be skipped.
+# The failed run is terminated as FAILED in MLflow before the validation component exits.
+
+# 10. Verify KServe after the SUCCESS run only.
+kubectl get inferenceservice cyber-attack-model -n kubeflow-user-example-com
+
+# 11. Open MLflow in your browser.
+# http://localhost:5000
