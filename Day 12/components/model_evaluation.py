@@ -4,7 +4,6 @@ The evaluation set is a versioned copy of the labelled Day 5 test set.
 ANOMALY (is_anomaly=1) is the positive class.
 """
 
-from __future__ import annotations
 
 import csv
 import json
