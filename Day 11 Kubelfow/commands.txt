@@ -1,0 +1,344 @@
+# DAY 11 — COMPLETE KUBEFLOW ML CI/CD EXECUTION
+# Image: shivamrana28/cyber-attack-kserve:day11-v1.0.1
+# Environment: Windows + Git Bash + Docker Desktop + kind + Kubeflow + KServe
+
+# ============================================================
+# 1. START DOCKER DESKTOP
+# ============================================================
+
+# Open Docker Desktop manually and wait until it is running.
+
+
+# ============================================================
+# 2. NAVIGATE TO THE PROJECT
+# ============================================================
+
+cd "/d/real-time-cyber-attack-detection-mlops/Day 11 Kubelfow"
+
+
+# ============================================================
+# 3. VERIFY DOCKER
+# ============================================================
+
+docker version
+docker info
+
+
+# ============================================================
+# 4. VERIFY KIND CLUSTER
+# ============================================================
+
+kind get clusters
+
+kubectl config current-context
+
+kubectl get nodes -o wide
+
+# Expected context: kind-kind
+
+
+# ============================================================
+# 5. VERIFY KUBEFLOW NAMESPACES AND PODS
+# ============================================================
+
+kubectl get namespaces
+
+kubectl get pods -n kubeflow
+
+kubectl get pods -n kubeflow-user-example-com
+
+kubectl get pods -n istio-system
+
+kubectl get pods -n knative-serving
+
+
+# ============================================================
+# 6. DOCKER HUB LOGIN
+# ============================================================
+
+# Use your Docker Hub access token.
+# Do not put your real token in a recorded terminal command.
+
+docker login -u shivamrana28
+
+# Enter your Docker Hub access token when prompted.
+
+
+# ============================================================
+# 7. CREATE DOCKER HUB KUBERNETES SECRET
+# ============================================================
+
+# Run this if the secret does not already exist.
+# Replace the placeholders with your own credentials.
+
+kubectl create secret docker-registry dockerhub-credentials
+  --docker-server=https://index.docker.io/v1/
+  --docker-username=shivamrana28
+  --docker-password='YOUR_DOCKER_HUB_ACCESS_TOKEN'
+  --docker-email='YOUR_EMAIL_ADDRESS'
+  -n kubeflow-user-example-com
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# Verify the secret:
+
+kubectl get secret dockerhub-credentials
+  -n kubeflow-user-example-com
+
+
+# ============================================================
+# 8. VERIFY PIPELINE SERVICE ACCOUNT
+# ============================================================
+
+kubectl get serviceaccount pipeline-runner  -n kubeflow-user-example-com
+
+
+# ============================================================
+# 9. APPLY PIPELINE RBAC
+# ============================================================
+
+# Apply the existing RBAC manifest.
+# It should include permissions for:
+# - Jobs
+# - Pods and pod logs
+# - Secrets
+# - KServe InferenceServices
+# - pods/portforward
+
+kubectl apply -f k8s/pipeline-rbac.yaml
+
+# Verify:
+
+kubectl get role cyber-attack-cicd-role -n kubeflow-user-example-com
+
+kubectl get rolebinding cyber-attack-cicd-rolebinding
+  -n kubeflow-user-example-com
+
+
+# ============================================================
+# 10. VERIFY EXISTING KSERVE SERVICE
+# ============================================================
+
+kubectl get inferenceservice cyber-attack-model
+  -n kubeflow-user-example-com
+
+
+# ============================================================
+# 11. VERIFY GITHUB SOURCE
+# ============================================================
+
+git status
+
+git branch --show-current
+
+# Expected branch:
+# feature/Day11
+
+# If you have source-code changes to include in this build:
+
+# git add .
+# git commit -m "Prepare Day 11 CI CD recording build v1.0.1"
+# git push origin feature/Day11
+
+# Skip the commit and push if there are no new changes.
+
+
+# ============================================================
+# 12. VERIFY COMPONENT FILES
+# ============================================================
+
+ls components/
+
+ls pipeline/
+
+ls k8s/
+
+# Expected important files:
+# components/ci_components.py
+# pipeline/ml_cicd_pipeline.py
+# k8s/pipeline-rbac.yaml
+
+
+# ============================================================
+# 13. CREATE COMPILED DIRECTORY
+# ============================================================
+
+mkdir -p compiled
+
+
+# ============================================================
+# 14. COMPILE KUBEFLOW PIPELINE
+# ============================================================
+
+MSYS_NO_PATHCONV=1 docker run --rm
+  -v "$(cygpath -m "$PWD"):/app"
+  -w /app
+  python:3.11-slim
+  sh -c 'pip install -q kfp==2.4.0 && python -c "from kfp import compiler; from pipeline.ml_cicd_pipeline import cyber_attack_ml_cicd_pipeline; compiler.Compiler().compile(pipeline_func=cyber_attack_ml_cicd_pipeline, package_path=\"compiled/cyber_attack_ml_cicd_pipeline.yaml\"); print(\"PIPELINE COMPILED SUCCESSFULLY\")"'
+
+
+# ============================================================
+# 15. VERIFY COMPILED PIPELINE
+# ============================================================
+
+ls -lh compiled/cyber_attack_ml_cicd_pipeline.yaml
+
+
+# ============================================================
+# 16. UPLOAD PIPELINE TO KUBEFLOW
+# ============================================================
+
+# Open your Kubeflow dashboard.
+#
+# 1. Go to Pipelines.
+# 2. Open your Cyber Attack Detection pipeline.
+# 3. Upload compiled/cyber_attack_ml_cicd_pipeline.yaml.
+# 4. Save it as a NEW pipeline version.
+# 5. Create a new run using that version.
+
+
+# ============================================================
+# 17. ENTER PIPELINE PARAMETERS
+# ============================================================
+
+# image_repository:
+# shivamrana28/cyber-attack-kserve
+
+# image_tag:
+# day11-v1.0.1
+
+# git_repository:
+# https://github.com/ranashivam/real-time-cyber-attack-detection-mlops.git
+
+# git_ref:
+# feature/Day11
+
+# docker_config_secret:
+# dockerhub-credentials
+
+# inference_service_name:
+# cyber-attack-model
+
+# inference_namespace:
+# kubeflow-user-example-com
+
+# verification_namespace:
+# kubeflow-user-example-com
+
+# threshold:
+# 1.316508753136059
+
+# feature_names:
+# destination_port
+# bytes_transferred
+# connection_count
+# failed_logins
+# api_requests_per_minute
+
+
+# ============================================================
+# 18. START THE KUBEFLOW PIPELINE
+# ============================================================
+
+# Click START in Kubeflow.
+#
+# The pipeline automatically runs:
+#
+# 1. run-unit-tests
+# 2. validate-model-contract
+# 3. build-docker-image
+# 4. make-image-available
+# 5. deploy-kserve
+# 6. verify-deployment
+#
+# Kaniko builds and pushes the image automatically.
+# KServe deploys the image automatically.
+#
+# No manual docker build, docker push, kind load,
+# or kubectl apply for the InferenceService is required.
+
+
+# ============================================================
+# 19. VERIFY PIPELINE EXECUTION
+# ============================================================
+
+# In Kubeflow:
+#
+# 1. Open the latest pipeline run.
+# 2. Confirm all six stages are GREEN.
+# 3. Click verify-deployment.
+# 4. Open Logs.
+#
+# Expected normal prediction:
+#
+# NORMAL RESPONSE:
+# prediction = NORMAL
+#
+# Expected anomaly prediction:
+#
+# ANOMALY RESPONSE:
+# prediction = ANOMALY
+#
+# Expected final message:
+#
+# PASS: Both KServe prediction checks succeeded through
+# direct pod port-forward.
+#
+# Expected output:
+#
+# DEPLOYMENT_AND_PREDICTIONS_VERIFIED
+
+
+# ============================================================
+# 20. VERIFY KSERVE DEPLOYMENT
+# ============================================================
+
+kubectl get inferenceservice cyber-attack-model
+  -n kubeflow-user-example-com
+
+kubectl get pods
+  -n kubeflow-user-example-com
+  -l serving.kserve.io/inferenceservice=cyber-attack-model
+
+
+# ============================================================
+# 21. VERIFY DOCKER HUB IMAGE
+# ============================================================
+
+# Open this page in your browser:
+#
+# https://hub.docker.com/r/shivamrana28/cyber-attack-kserve/tags
+#
+# Verify that the following tag exists:
+#
+# day11-v1.0.1
+
+
+# ============================================================
+# 22. FINAL SUCCESS CHECKLIST
+# ============================================================
+
+# [PASS] Docker Desktop running
+# [PASS] kind cluster running
+# [PASS] Kubeflow running
+# [PASS] Docker Hub secret available
+# [PASS] Pipeline RBAC applied
+# [PASS] Pipeline compiled
+# [PASS] Unit tests passed
+# [PASS] Model contract validated
+# [PASS] Kaniko image build completed
+# [PASS] Docker Hub image verified
+# [PASS] KServe deployment Ready
+# [PASS] NORMAL prediction verified
+# [PASS] ANOMALY prediction verified
+# [PASS] All six pipeline stages completed
+
+
+# FINAL IMAGE:
+# shivamrana28/cyber-attack-kserve:day11-v1.0.1
+
+# FINAL PIPELINE OUTPUT:
+# DEPLOYMENT_AND_PREDICTIONS_VERIFIED
+
+# ============================================================
+# DAY 11 COMPLETE
+# ============================================================
