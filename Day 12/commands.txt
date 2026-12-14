@@ -46,6 +46,7 @@ ls -lh compiled/cyber_attack_ml_cicd_pipeline.yaml
 # verification_namespace: kubeflow-user-example-com
 # mlflow_tracking_uri: http://host.docker.internal:5000
 # mlflow_experiment_name: Cyber-Attack-Detection-Kubeflow-CI-CD
+# evaluation_dataset_url: https://raw.githubusercontent.com/ranashivam/real-time-cyber-attack-detection-mlops/feature/Day12/Day%2012/data/evaluation/test.csv
 
 # 9. FAILURE DEMO — create a SECOND run using the same settings, but change ONE feature:
 # api_requests_per_minute -> invalid_feature
@@ -53,8 +54,11 @@ ls -lh compiled/cyber_attack_ml_cicd_pipeline.yaml
 # Image build, registry verification, KServe deployment, and prediction verification should be skipped.
 # The failed run is terminated as FAILED in MLflow before the validation component exits.
 
-# 10. Verify KServe after the SUCCESS run only.
+# 10. Verify MLflow contains accuracy, precision, recall, f1_score,
+#     false_positive_rate, evaluation_sample_count, and the model-evaluation report.
+
+# 11. Verify KServe after the SUCCESS run only.
 kubectl get inferenceservice cyber-attack-model -n kubeflow-user-example-com
 
-# 11. Open MLflow in your browser.
+# 12. Open MLflow in your browser.
 # http://localhost:5000
