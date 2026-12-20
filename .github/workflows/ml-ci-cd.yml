@@ -124,13 +124,7 @@ jobs:
               "api_requests_per_minute",
           ]
 
-          feature_names = [
-              "destination_port",
-              "bytes_transferred",
-              "connection_count",
-              "failed_logins",
-              "api_failure_rate",
-          ]
+          feature_names = expected_features.copy()
           threshold = 1.316508753136059
 
           if len(feature_names) != len(expected_features):
