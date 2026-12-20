@@ -169,4 +169,4 @@ jobs:
           file: ./Day 10/Dockerfile
           push: true
           tags: |
-            shivamrana28/cyber-attack-kserve:${{ github.sha }}
+            shivamrana28/cyber-attack-kserve:day12-github-actions
