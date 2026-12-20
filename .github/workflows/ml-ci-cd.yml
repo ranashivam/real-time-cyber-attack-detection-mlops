@@ -4,7 +4,7 @@ name: Cyber Attack Detection - ML CI/CD
 on:
   push:
     branches:
-      - "feature/Day13"
+      - "feature/Day13-random"
 
   workflow_dispatch:
 
