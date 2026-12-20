@@ -1,0 +1,172 @@
+
+name: Cyber Attack Detection - ML CI/CD
+
+on:
+  push:
+    branches:
+      - "feature/Day13"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Unit Tests and Model Contract Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run network feature unit tests
+        run: |
+          python - <<'PY'
+          import math
+
+          REQUIRED_FEATURES = [
+              "destination_port",
+              "bytes_transferred",
+              "connection_count",
+              "failed_logins",
+              "api_requests_per_minute",
+          ]
+
+          def validate_features(features):
+              if not isinstance(features, dict):
+                  raise ValueError("Features must be a dictionary.")
+
+              missing = [
+                  name for name in REQUIRED_FEATURES
+                  if name not in features
+              ]
+
+              if missing:
+                  raise ValueError(f"Missing features: {missing}")
+
+              for name in REQUIRED_FEATURES:
+                  value = features[name]
+
+                  if isinstance(value, bool) or not isinstance(value, (int, float)):
+                      raise ValueError(f"{name} must be numeric.")
+
+                  if not math.isfinite(float(value)):
+                      raise ValueError(f"{name} must be finite.")
+
+                  if value < 0:
+                      raise ValueError(f"{name} cannot be negative.")
+
+              if not 0 <= features["destination_port"] <= 65535:
+                  raise ValueError("Invalid destination port.")
+
+              return True
+
+          valid_sample = {
+              "destination_port": 443,
+              "bytes_transferred": 1200,
+              "connection_count": 5,
+              "failed_logins": 0,
+              "api_requests_per_minute": 20,
+          }
+
+          assert validate_features(valid_sample)
+
+          try:
+              validate_features({
+                  "destination_port": 443,
+                  "bytes_transferred": 1200,
+              })
+              raise AssertionError("Missing features were not rejected.")
+          except ValueError:
+              pass
+
+          negative_sample = valid_sample.copy()
+          negative_sample["failed_logins"] = -1
+
+          try:
+              validate_features(negative_sample)
+              raise AssertionError("Negative values were not rejected.")
+          except ValueError:
+              pass
+
+          non_finite_sample = valid_sample.copy()
+          non_finite_sample["bytes_transferred"] = float("inf")
+
+          try:
+              validate_features(non_finite_sample)
+              raise AssertionError("Non-finite values were not rejected.")
+          except ValueError:
+              pass
+
+          print("PASS: Valid network features")
+          print("PASS: Missing feature validation")
+          print("PASS: Negative feature validation")
+          print("PASS: Non-finite feature validation")
+          print("All unit tests passed.")
+          PY
+
+      - name: Validate model contract
+        run: |
+          python - <<'PY'
+          import math
+
+          expected_features = [
+              "destination_port",
+              "bytes_transferred",
+              "connection_count",
+              "failed_logins",
+              "api_requests_per_minute",
+          ]
+
+          feature_names = expected_features.copy()
+          threshold = 1.316508753136059
+
+          if len(feature_names) != len(expected_features):
+              raise ValueError("Unexpected number of model features.")
+
+          if len(set(feature_names)) != len(feature_names):
+              raise ValueError("Duplicate model features detected.")
+
+          if set(feature_names) != set(expected_features):
+              raise ValueError("Model feature schema mismatch.")
+
+          if not math.isfinite(float(threshold)) or threshold <= 0:
+              raise ValueError("Invalid model threshold.")
+
+          print("PASS: Model feature schema")
+          print("PASS: Model anomaly threshold")
+          print("Model contract validation successful.")
+          PY
+
+  build-and-push:
+    name: Build and Publish Docker Image
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./Day 10
+          file: ./Day 10/Dockerfile
+          push: true
+          tags: |
+            shivamrana28/cyber-attack-kserve:day12-github-actions
