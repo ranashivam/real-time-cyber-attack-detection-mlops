@@ -4,7 +4,7 @@ name: Cyber Attack Detection - ML CI/CD
 on:
   push:
     branches:
-      - "feature/Day13-random"
+      - "feature/Day13"
 
   workflow_dispatch:
 
@@ -121,7 +121,7 @@ jobs:
               "bytes_transferred",
               "connection_count",
               "failed_logins",
-              "api_requests_per_minute",
+              "api_failure_rate",
           ]
 
           feature_names = expected_features.copy()
