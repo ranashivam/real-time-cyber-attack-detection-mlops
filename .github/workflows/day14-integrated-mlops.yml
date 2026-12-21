@@ -1,0 +1,100 @@
+
+name: Day 14 - Integrated MLOps
+
+on:
+  push:
+    branches:
+      - "feature/Day14"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  validate:
+    name: Validate Code
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: |
+          pip install -r "Day 14/requirements.txt"
+
+      - name: Run unit tests
+        working-directory: Day 14
+        run: |
+          python -m unittest discover -s tests -v
+
+  build-and-push:
+    name: Build and Push Docker Image
+    needs: validate
+    runs-on: ubuntu-latest
+
+    outputs:
+      image_tag: ${{ steps.image.outputs.tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Docker login
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Generate image tag
+        id: image
+        run: |
+          echo "tag=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./Day 10
+          file: ./Day 10/Dockerfile
+          push: true
+          tags: |
+            shivamrana28/cyber-attack-kserve:${{ steps.image.outputs.tag }}
+
+  trigger-kubeflow:
+    name: Trigger Kubeflow
+    needs: build-and-push
+
+    runs-on:
+      - self-hosted
+      - Windows
+      - X64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install KFP client
+        run: |
+          python -m pip install "kfp==2.4.0"
+
+      - name: Trigger pipeline
+        shell: pwsh
+        env:
+          KUBEFLOW_ENDPOINT: http://localhost:8080/_/pipeline
+        run: |
+          python "Day 14/scripts/trigger_kubeflow.py" `
+            --pipeline-file "Day 14/compiled/integrated_mlops_pipeline.yaml" `
+            --commit-sha "${{ github.sha }}" `
+            --github-run-id "${{ github.run_id }}" `
+            --image-tag "${{ needs.build-and-push.outputs.image_tag }}"
