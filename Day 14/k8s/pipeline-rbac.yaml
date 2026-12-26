@@ -4,7 +4,9 @@ kind: Role
 metadata:
   name: day14-kubeflow-pipeline-access
   namespace: kubeflow-user-example-com
+
 rules:
+  # Kubeflow Pipelines permissions
   - apiGroups:
       - pipelines.kubeflow.org
     resources:
@@ -22,6 +24,24 @@ rules:
       - patch
       - delete
 
+  # Read KServe predictor pods
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+
+  # Direct connection to the predictor pod
+  - apiGroups:
+      - ""
+    resources:
+      - pods/portforward
+    verbs:
+      - create
+
+  # Read the deployed KServe InferenceService
   - apiGroups:
       - serving.kserve.io
     resources:
@@ -36,10 +56,12 @@ kind: RoleBinding
 metadata:
   name: day14-kubeflow-pipeline-access
   namespace: kubeflow-user-example-com
+
 subjects:
   - kind: ServiceAccount
     name: default
     namespace: kubeflow-user-example-com
+
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

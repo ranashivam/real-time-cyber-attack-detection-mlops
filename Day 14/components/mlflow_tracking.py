@@ -24,7 +24,8 @@ def track_execution(
     inference_service_name: str,
     inference_namespace: str,
     test_data_url: str,
-):
+) -> None:
+
     import json
     import tempfile
     from pathlib import Path
@@ -43,6 +44,7 @@ def track_execution(
     )
 
     from kubernetes import client, config
+    from kubernetes.stream import portforward
 
     FEATURES = [
         "destination_port",
@@ -53,7 +55,7 @@ def track_execution(
     ]
 
     # --------------------------------------------------
-    # Connect to the existing MLflow server
+    # 1. Connect to MLflow
     # --------------------------------------------------
 
     mlflow.set_tracking_uri(mlflow_tracking_uri)
@@ -63,58 +65,173 @@ def track_execution(
     )
 
     # --------------------------------------------------
-    # Find the latest ready KServe predictor revision
+    # 2. Find the ready KServe predictor pod
     # --------------------------------------------------
 
     config.load_incluster_config()
 
-    custom_api = client.CustomObjectsApi()
+    core_api = client.CoreV1Api()
 
-    service = custom_api.get_namespaced_custom_object(
-        group="serving.kserve.io",
-        version="v1beta1",
+    selector = (
+        f"serving.kserve.io/inferenceservice={inference_service_name},"
+        "component=predictor"
+    )
+
+    pods = core_api.list_namespaced_pod(
         namespace=inference_namespace,
-        plural="inferenceservices",
-        name=inference_service_name,
-    )
+        label_selector=selector,
+    ).items
 
-    status = service.get("status", {})
+    ready_pods = [
+        pod for pod in pods
+        if pod.status.phase == "Running"
+        and pod.status.container_statuses
+        and all(
+            container.ready
+            for container in pod.status.container_statuses
+        )
+    ]
 
-    predictor_status = (
-        status.get("components", {})
-        .get("predictor", {})
-    )
-
-    ready_revision = (
-        predictor_status.get("latestReadyRevision")
-        or status.get("latestReadyRevisionName")
-    )
-
-    if not ready_revision:
+    if not ready_pods:
         raise RuntimeError(
-            "Could not find the latest ready KServe predictor revision."
+            f"No ready predictor pod found for "
+            f"{inference_service_name}."
         )
 
-    predictor_host = (
-        f"http://{ready_revision}."
-        f"{inference_namespace}.svc.cluster.local"
-    )
+    predictor_pod = ready_pods[0].metadata.name
 
-    prediction_url = (
-        f"{predictor_host}/v1/models/"
-        f"{inference_service_name}:predict"
-    )
-
-    print("KServe predictor:", prediction_url)
+    print("KServe predictor pod:", predictor_pod)
 
     # --------------------------------------------------
-    # Download the evaluation dataset
+    # 3. Send predictions through Kubernetes port-forward
+    # --------------------------------------------------
+
+    def post_prediction(payload):
+
+        body = json.dumps(payload).encode("utf-8")
+
+        forward = portforward(
+            core_api.connect_get_namespaced_pod_portforward,
+            predictor_pod,
+            inference_namespace,
+            ports="8080",
+        )
+
+        connection = None
+
+        try:
+            connection = forward.socket(8080)
+
+            connection.settimeout(120)
+
+            request = (
+                f"POST /v1/models/{inference_service_name}:predict HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n"
+                "\r\n"
+            ).encode("ascii") + body
+
+            connection.sendall(request)
+
+            response = bytearray()
+            expected_total = None
+
+            while True:
+
+                chunk = connection.recv(65536)
+
+                if not chunk:
+                    break
+
+                response.extend(chunk)
+
+                header_end = response.find(b"\r\n\r\n")
+
+                if header_end >= 0 and expected_total is None:
+
+                    headers_text = bytes(
+                        response[:header_end]
+                    ).decode(
+                        "iso-8859-1",
+                        errors="replace",
+                    )
+
+                    for line in headers_text.split("\r\n")[1:]:
+
+                        if line.lower().startswith("content-length:"):
+
+                            content_length = int(
+                                line.split(":", 1)[1].strip()
+                            )
+
+                            expected_total = (
+                                header_end + 4 + content_length
+                            )
+
+                            break
+
+                if (
+                    expected_total is not None
+                    and len(response) >= expected_total
+                ):
+                    break
+
+            header_end = response.find(b"\r\n\r\n")
+
+            if header_end < 0:
+                raise RuntimeError(
+                    "Invalid HTTP response from KServe."
+                )
+
+            headers_text = bytes(
+                response[:header_end]
+            ).decode(
+                "iso-8859-1",
+                errors="replace",
+            )
+
+            status_line = headers_text.split("\r\n", 1)[0]
+
+            try:
+                status_code = int(status_line.split()[1])
+            except (IndexError, ValueError) as error:
+                raise RuntimeError(
+                    f"Unable to parse KServe HTTP response: {status_line}"
+                ) from error
+
+            response_body = bytes(
+                response[header_end + 4:]
+            ).decode(
+                "utf-8",
+                errors="replace",
+            )
+
+            if status_code < 200 or status_code >= 300:
+                raise RuntimeError(
+                    f"KServe returned HTTP {status_code}: "
+                    f"{response_body}"
+                )
+
+            return json.loads(response_body)
+
+        finally:
+
+            if connection is not None:
+                connection.close()
+
+            forward.close()
+
+    # --------------------------------------------------
+    # 4. Download the evaluation dataset
     # --------------------------------------------------
 
     response = requests.get(
         test_data_url,
         timeout=60,
     )
+
     response.raise_for_status()
 
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -129,7 +246,8 @@ def track_execution(
 
         if len(dataset) != 300:
             raise ValueError(
-                f"Expected 300 test records, found {len(dataset)}."
+                f"Expected 300 test records, "
+                f"received {len(dataset)}."
             )
 
         required_columns = FEATURES + ["is_anomaly"]
@@ -145,9 +263,9 @@ def track_execution(
                 f"Missing dataset columns: {missing_columns}"
             )
 
-        if dataset["is_anomaly"].isna().any():
+        if dataset[required_columns].isnull().any().any():
             raise ValueError(
-                "Dataset contains missing actual labels."
+                "Evaluation dataset contains missing values."
             )
 
         X = dataset[FEATURES].copy()
@@ -160,7 +278,7 @@ def track_execution(
             )
 
         # --------------------------------------------------
-        # Send all 300 records to KServe in batches
+        # 5. Evaluate all 300 records using deployed KServe
         # --------------------------------------------------
 
         predictions = []
@@ -174,23 +292,13 @@ def track_execution(
                 start:start + batch_size
             ]
 
-            instances = batch.to_dict(
-                orient="records"
-            )
-
             payload = {
-                "instances": instances
+                "instances": batch.to_dict(
+                    orient="records"
+                )
             }
 
-            prediction_response = requests.post(
-                prediction_url,
-                json=payload,
-                timeout=120,
-            )
-
-            prediction_response.raise_for_status()
-
-            result = prediction_response.json()
+            result = post_prediction(payload)
 
             batch_predictions = result.get("predictions")
 
@@ -200,10 +308,10 @@ def track_execution(
                     "a predictions list."
                 )
 
-            if len(batch_predictions) != len(instances):
+            if len(batch_predictions) != len(batch):
                 raise ValueError(
-                    "KServe returned a different number of "
-                    "predictions than submitted records."
+                    "KServe returned an unexpected number "
+                    "of predictions."
                 )
 
             for item in batch_predictions:
@@ -214,15 +322,23 @@ def track_execution(
                     )
 
                 if "is_anomaly" in item:
-                    predicted = int(bool(item["is_anomaly"]))
+
+                    predicted = int(
+                        bool(item["is_anomaly"])
+                    )
 
                 elif "prediction" in item:
-                    label = str(item["prediction"]).upper()
+
+                    label = str(
+                        item["prediction"]
+                    ).upper()
 
                     if label in ("ANOMALY", "ATTACK", "1"):
                         predicted = 1
+
                     elif label in ("NORMAL", "0"):
                         predicted = 0
+
                     else:
                         raise ValueError(
                             f"Unknown prediction label: {label}"
@@ -240,16 +356,16 @@ def track_execution(
                     item.get("anomaly_score")
                 )
 
-        if len(predictions) != len(dataset):
+        if len(predictions) != 300:
             raise RuntimeError(
-                "Evaluation did not produce exactly "
-                "300 predictions."
+                f"Expected 300 predictions, "
+                f"received {len(predictions)}."
             )
 
         print("Successfully evaluated all 300 records.")
 
         # --------------------------------------------------
-        # Calculate the original classification metrics
+        # 6. Calculate classification metrics
         # --------------------------------------------------
 
         accuracy = accuracy_score(
@@ -293,7 +409,7 @@ def track_execution(
         )
 
         metrics = {
-            "model_validation_passed": validation_passed,
+            "model_validation_passed": float(validation_passed),
             "accuracy": float(accuracy),
             "precision": float(precision),
             "recall": float(recall),
@@ -305,36 +421,45 @@ def track_execution(
             "true_positive": int(tp),
         }
 
-        # Preserve detailed classification report metrics.
+        # Per-class and aggregate classification metrics.
         for class_name in ("normal", "anomaly"):
+
             for metric_name in (
                 "precision",
                 "recall",
                 "f1-score",
                 "support",
             ):
+
+                safe_name = metric_name.replace("-", "_")
+
                 metrics[
-                    f"classification_report_{class_name}_{metric_name.replace('-', '_')}"
-                ] = float(report[class_name][metric_name])
+                    f"classification_report_{class_name}_{safe_name}"
+                ] = float(
+                    report[class_name][metric_name]
+                )
 
-        for metric_name in (
-            "macro avg",
-            "weighted avg",
-        ):
-            safe_name = metric_name.replace(" ", "_")
+        for aggregate in ("macro avg", "weighted avg"):
 
-            for key in (
+            aggregate_name = aggregate.replace(" ", "_")
+
+            for metric_name in (
                 "precision",
                 "recall",
                 "f1-score",
                 "support",
             ):
+
+                safe_name = metric_name.replace("-", "_")
+
                 metrics[
-                    f"classification_report_{safe_name}_{key.replace('-', '_')}"
-                ] = float(report[metric_name][key])
+                    f"classification_report_{aggregate_name}_{safe_name}"
+                ] = float(
+                    report[aggregate][metric_name]
+                )
 
         # --------------------------------------------------
-        # Save evaluation artifacts
+        # 7. Create evaluation artifacts
         # --------------------------------------------------
 
         predictions_df = dataset.copy()
@@ -345,40 +470,44 @@ def track_execution(
 
         predictions_df["model_threshold"] = model_threshold
 
-        predictions_path = (
-            temp_path / "predictions.csv"
-        )
+        predictions_path = temp_path / "predictions.csv"
 
         predictions_df.to_csv(
             predictions_path,
             index=False,
         )
 
-        confusion_path = (
-            temp_path / "confusion_matrix.csv"
-        )
+        confusion_path = temp_path / "confusion_matrix.csv"
 
         pd.DataFrame(
             matrix,
             index=["actual_normal", "actual_anomaly"],
-            columns=["predicted_normal", "predicted_anomaly"],
+            columns=[
+                "predicted_normal",
+                "predicted_anomaly",
+            ],
         ).to_csv(confusion_path)
 
-        report_path = (
-            temp_path / "classification_report.json"
-        )
+        report_path = temp_path / "classification_report.json"
 
-        with report_path.open("w", encoding="utf-8") as file:
-            json.dump(report, file, indent=4)
-
-        dataset_summary_path = (
-            temp_path / "evaluation_summary.json"
-        )
-
-        with dataset_summary_path.open(
+        with report_path.open(
             "w",
             encoding="utf-8",
         ) as file:
+
+            json.dump(
+                report,
+                file,
+                indent=4,
+            )
+
+        summary_path = temp_path / "evaluation_summary.json"
+
+        with summary_path.open(
+            "w",
+            encoding="utf-8",
+        ) as file:
+
             json.dump(
                 {
                     "total_records": len(dataset),
@@ -401,7 +530,7 @@ def track_execution(
             )
 
         # --------------------------------------------------
-        # Record everything in one MLflow run
+        # 8. Log all metrics and artifacts to MLflow
         # --------------------------------------------------
 
         with mlflow.start_run(
@@ -446,7 +575,7 @@ def track_execution(
             )
 
             mlflow.log_artifact(
-                str(dataset_summary_path),
+                str(summary_path),
                 artifact_path="evaluation",
             )
 
@@ -459,10 +588,10 @@ def track_execution(
             print("Recall:", recall)
             print("F1 Score:", f1)
             print("Threshold:", model_threshold)
-            print("TN:", tn)
-            print("FP:", fp)
-            print("FN:", fn)
-            print("TP:", tp)
+            print("True Negative:", tn)
+            print("False Positive:", fp)
+            print("False Negative:", fn)
+            print("True Positive:", tp)
             print("----------------------------------")
             print("MLflow Run ID:", run.info.run_id)
             print("MLflow tracking completed.")
