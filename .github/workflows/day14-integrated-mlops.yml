@@ -27,7 +27,7 @@ jobs:
 
       - name: Install test dependencies
         run: |
-          pip install -r "Day 14/requirements.txt"
+          python -m pip install -r "Day 14/requirements.txt"
 
       - name: Run unit tests
         working-directory: Day 14
@@ -79,22 +79,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify Python
+      - name: Verify Python 3.11
         shell: powershell
         run: |
-          python --version
-          python -m pip --version
+          py -3.11 --version
+          py -3.11 -m pip --version
 
-      - name: Install KFP client
+      - name: Install Python dependencies
+        shell: powershell
         run: |
-          python -m pip install "kfp==2.4.0"
+          py -3.11 -m pip install --upgrade pip
+          py -3.11 -m pip install -r "Day 14/requirements.txt"
 
-      - name: Trigger pipeline
+      - name: Verify KFP installation
+        shell: powershell
+        run: |
+          py -3.11 -m pip show kfp
+          py -3.11 -m pip show mlflow
+
+      - name: Trigger Kubeflow Pipeline
         shell: powershell
         env:
-          KUBEFLOW_ENDPOINT: http://localhost:8080/pipeline
+          KUBEFLOW_ENDPOINT: ${{ secrets.KUBEFLOW_ENDPOINT }}
         run: |
-          python "Day 14/scripts/trigger_kubeflow.py" `
+          py -3.11 "Day 14/scripts/trigger_kubeflow.py" `
             --pipeline-file "Day 14/compiled/integrated_mlops_pipeline.yaml" `
             --commit-sha "${{ github.sha }}" `
             --github-run-id "${{ github.run_id }}" `
