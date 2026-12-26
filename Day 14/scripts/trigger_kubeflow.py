@@ -17,8 +17,12 @@ def main():
 
     token = subprocess.check_output(
         [
-            "kubectl", "create", "token", "default",
-            "-n", "kubeflow-user-example-com",
+            "kubectl",
+            "create",
+            "token",
+            "default",
+            "-n",
+            "kubeflow-user-example-com",
             "--duration=10m",
         ],
         text=True,
