@@ -91,7 +91,7 @@ jobs:
       - name: Trigger pipeline
         shell: powershell
         env:
-          KUBEFLOW_ENDPOINT: http://localhost:8080/_/pipeline
+          KUBEFLOW_ENDPOINT: http://localhost:8080/pipeline
         run: |
           python "Day 14/scripts/trigger_kubeflow.py" `
             --pipeline-file "Day 14/compiled/integrated_mlops_pipeline.yaml" `
