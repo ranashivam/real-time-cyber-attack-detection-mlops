@@ -1,0 +1,37 @@
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: day14-kubeflow-pipeline-access
+  namespace: kubeflow-user-example-com
+rules:
+  - apiGroups:
+      - pipelines.kubeflow.org
+    resources:
+      - experiments
+      - runs
+      - pipelines
+      - pipelines/versions
+      - jobs
+      - scheduledworkflows
+    verbs:
+      - get
+      - list
+      - create
+      - update
+      - patch
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: day14-kubeflow-pipeline-access
+  namespace: kubeflow-user-example-com
+subjects:
+  - kind: ServiceAccount
+    name: default
+    namespace: kubeflow-user-example-com
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: day14-kubeflow-pipeline-access
