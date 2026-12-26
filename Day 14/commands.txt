@@ -1,0 +1,865 @@
+DAY 14 — INTEGRATED CYBER-ATTACK DETECTION MLOps
+
+GitHub Actions + Self-Hosted Runner + Kubeflow Pipelines + KServe + MLflow
+
+Repository:
+
+https://github.com/ranashivam/real-time-cyber-attack-detection-mlops
+
+Docker Hub image:
+
+shivamrana28/cyber-attack-kserve
+
+Kubernetes namespace:
+
+kubeflow-user-example-com
+
+KServe InferenceService:
+
+cyber-attack-model
+
+Kubeflow dashboard:
+
+http://localhost:8080/_/pipeline/?ns=kubeflow-user-example-com#/runs
+
+IMPORTANT:
+
+- Run Git Bash commands from the repository root unless stated otherwise.
+
+- Keep Docker Desktop, kind, Kubeflow, KServe and the MLflow server running.
+
+- The self-hosted GitHub Actions runner must remain running while workflows execute.
+
+- Never paste a GitHub runner registration token into source control.
+
+- Do not commit Docker Hub tokens, passwords, kubeconfig files or access tokens.
+
+=============================================================================== 1.
+PREREQUISITES — START LOCAL SERVICES
+===============================================================================
+
+Start Docker Desktop manually first.
+
+Check Docker:
+
+docker version docker info
+
+Check kind cluster:
+
+kubectl config current-context kubectl get nodes
+
+Expected context:
+
+kind-kind
+
+Check Kubeflow and application namespaces:
+
+kubectl get pods -n kubeflow kubectl get pods -n
+kubeflow-user-example-com
+
+Check KServe InferenceService:
+
+kubectl get inferenceservice cyber-attack-model
+-n kubeflow-user-example-com
+
+Check MLflow server from Windows/Git Bash:
+
+curl -I http://localhost:5000
+
+MLflow must be reachable from Kubernetes components at:
+
+http://host.docker.internal:5000
+
+If the local MLflow server is not already running, start it using
+
+the same command/configuration used in the earlier videos.
+
+Do not start a second server on port 5000.
+
+===============================================================================
+2. CREATE A NEW GITHUB SELF-HOSTED RUNNER
+===============================================================================
+
+A. Open the GitHub repository:
+
+https://github.com/ranashivam/real-time-cyber-attack-detection-mlops
+
+B. Navigate to:
+
+Settings > Actions > Runners > New self-hosted runner
+
+C. Select:
+
+Windows
+
+x64
+
+D. GitHub displays the current download and configuration commands,
+
+including a temporary registration token.
+
+E. Open Git Bash as the normal Windows user.
+
+Create/use the runner directory:
+
+mkdir -p /d/actions-runner cd /d/actions-runner
+
+F. Download and extract the runner.
+
+IMPORTANT: Copy the current download URL and filename displayed by GitHub.
+
+Do not use an old runner release URL from a previous video.
+
+Example structure (replace URL and filename with GitHub’s current values):
+
+## Create Runner
+
+curl -L -o actions-runner-win-x64-2.338.2.zip \
+  https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-win-x64-2.338.2.zip
+
+
+  echo "a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc  actions-runner-win-x64-2.338.2.zip" | sha256sum -c -
+
+  unzip actions-runner-win-x64-2.338.2.zip
+
+G. Configure the runner.
+
+Copy the exact config command shown by GitHub’s New self-hosted runner page.
+
+It resembles:
+
+./config.cmd –url https://github.com/ranashivam/real-time-cyber-attack-detection-mlops –token
+
+Enter a runner name, for example:
+
+SHIVAMRANA
+
+Labels should include:
+
+self-hosted, Windows, X64
+
+Use the default work folder when prompted, unless you have a reason to change it.
+
+H. Start the runner and keep this terminal open:
+
+cd /d/actions-runner ./run.cmd
+
+The runner must remain online/Idle in:
+
+GitHub repository > Settings > Actions > Runners
+
+If the terminal is closed, the runner stops receiving jobs.
+
+Optional: install as a Windows service only from an elevated
+
+Administrator terminal, following GitHub’s current runner instructions.
+
+The interactive ./run.cmd method does not require service installation.
+
+===============================================================================
+3. CONFIGURE GITHUB REPOSITORY SECRETS
+===============================================================================
+
+Open:
+
+GitHub repository > Settings > Secrets and variables > Actions
+
+Add these repository secrets:
+
+DOCKERHUB_USERNAME = your Docker Hub username
+
+DOCKERHUB_TOKEN = Docker Hub access token (not your account password)
+
+Create a Docker Hub access token from Docker Hub account security settings.
+
+Give it the minimum permissions needed to push the image.
+
+Do not put these values in workflow YAML, Python files or this command file.
+
+Workflow file:
+
+.github/workflows/day14-integrated-mlops.yml
+
+The trigger-kubeflow job must target the registered runner labels:
+
+runs-on: self-hosted, Windows, X64
+
+On this Windows runner use:
+
+shell: powershell
+
+Do not use shell: pwsh unless PowerShell 7 is installed and available.
+
+===============================================================================
+4. WINDOWS RUNNER — PYTHON SCRIPT EXECUTION POLICY
+===============================================================================
+
+Run once in Git Bash if actions/setup-python fails due to script policy:
+
+powershell.exe -NoProfile -Command “Set-ExecutionPolicy -Scope
+CurrentUser -ExecutionPolicy RemoteSigned -Force”
+
+The workflow uses Python 3.11 through actions/setup-python.
+
+The local host Python version does not need to be changed.
+
+===============================================================================
+5. KUBEFLOW SERVICE ACCOUNT AND RBAC PERMISSIONS
+===============================================================================
+
+Confirm the namespace exists:
+
+kubectl get namespace kubeflow-user-example-com
+
+The Day 14 pipeline uses the default service account in this namespace.
+
+Its token is created by the trigger script using:
+
+kubectl create token default -n kubeflow-user-example-com –duration=10m
+
+RBAC file:
+
+Day 14/k8s/pipeline-rbac.yaml
+
+Apply the Role and RoleBinding:
+
+kubectl apply -f “Day 14/k8s/pipeline-rbac.yaml”
+
+The Role grants namespace-scoped permissions for:
+
+- Kubeflow Pipeline experiments, runs and pipeline resources
+
+- Listing/reading predictor pods
+
+- Creating pods/portforward connections
+
+- Reading the KServe InferenceService
+
+Check the Role and RoleBinding:
+
+kubectl get role day14-kubeflow-pipeline-access
+-n kubeflow-user-example-com
+
+kubectl get rolebinding day14-kubeflow-pipeline-access
+-n kubeflow-user-example-com
+
+These permissions are namespace-scoped. Do not replace them with
+
+cluster-admin permissions.
+
+===============================================================================
+6. DAY 14 PROJECT STRUCTURE
+===============================================================================
+
+Relevant files:
+
+.github/workflows/
+
+ml-ci-cd.yml
+
+day14-integrated-mlops.yml
+
+Day 10/
+
+Dockerfile
+
+Day 14/
+
+components/
+
+init.py
+
+mlflow_tracking.py
+
+pipeline/
+
+init.py
+
+integrated_pipeline.py
+
+scripts/
+
+compile_pipeline.py
+
+trigger_kubeflow.py
+
+k8s/
+
+pipeline-rbac.yaml
+
+data/
+
+evaluation/
+
+test.csv
+
+compiled/
+
+integrated_mlops_pipeline.yaml
+
+requirements.txt
+
+README.md
+
+commands.txt
+
+===============================================================================
+7. ENSURE THE DAY 14 TEST DATASET EXISTS
+===============================================================================
+
+Create the Day 14 evaluation directory:
+
+mkdir -p “Day 14/data/evaluation”
+
+Copy the known 300-row Day 12 evaluation dataset:
+
+cp “Day 12/data/evaluation/test.csv”
+“Day 14/data/evaluation/test.csv”
+
+Confirm the file exists:
+
+ls -lh “Day 14/data/evaluation/test.csv”
+
+The dataset must contain:
+
+destination_port
+
+bytes_transferred
+
+connection_count
+
+failed_logins
+
+api_requests_per_minute
+
+is_anomaly
+
+Expected dataset:
+
+300 records: 270 normal and 30 anomalous.
+
+The Day 14 pipeline downloads the committed CSV from the feature/Day14
+
+GitHub branch. Confirm the test_data_url in integrated_pipeline.py
+
+points to the correct raw GitHub URL and branch.
+
+===============================================================================
+8. COMPILE THE KUBEFLOW PIPELINE
+===============================================================================
+
+Run from repository root in Git Bash:
+
+cd “Day 14”
+
+Compile using isolated Python 3.11 in Docker.
+
+This avoids changing the Windows host Python environment.
+
+MSYS_NO_PATHCONV=1 docker run –rm
+-v “$(cygpath -m "$PWD”):/workspace”
+-w /workspace
+python:3.11-slim
+bash -c “pip install –no-cache-dir -r requirements.txt && python
+scripts/compile_pipeline.py”
+
+Confirm compiled pipeline exists:
+
+ls -lh compiled/integrated_mlops_pipeline.yaml
+
+Optional: confirm the latest validation marker is in the compiled YAML:
+
+grep -n “MODEL_VALIDATION_PASSED”
+compiled/integrated_mlops_pipeline.yaml
+
+Return to repository root:
+
+cd ..
+
+===============================================================================
+9. COMMIT AND PUSH DAY 14 FILES
+===============================================================================
+
+Apply RBAC before running the workflow:
+
+kubectl apply -f “Day 14/k8s/pipeline-rbac.yaml”
+
+Stage the Day 14 files:
+
+git add
+“Day 14/components/mlflow_tracking.py”
+“Day 14/pipeline/integrated_pipeline.py”
+“Day 14/scripts/compile_pipeline.py”
+“Day 14/scripts/trigger_kubeflow.py”
+“Day 14/k8s/pipeline-rbac.yaml”
+“Day 14/data/evaluation/test.csv”
+“Day 14/compiled/integrated_mlops_pipeline.yaml”
+“Day 14/requirements.txt”
+“Day 14/README.md”
+“.github/workflows/day14-integrated-mlops.yml”
+
+Check staged changes:
+
+git status
+
+Commit:
+
+git commit -m “Complete Day 14 GitHub Actions Kubeflow MLflow
+integration”
+
+Push the Day 14 branch:
+
+git push origin feature/Day14
+
+If you are already on feature/Day14, this is also sufficient:
+
+git push
+
+===============================================================================
+10. RUN THE GITHUB ACTIONS WORKFLOW
+===============================================================================
+
+Keep the self-hosted runner terminal running:
+
+cd /d/actions-runner
+
+./run.cmd
+
+Open:
+
+GitHub repository > Actions
+
+Select:
+
+Day 14 integrated MLOps workflow
+
+Click:
+
+Run workflow
+
+Select branch:
+
+feature/Day14
+
+The expected workflow stages are:
+
+1. validate
+
+2. build-and-push
+
+3. trigger-kubeflow
+
+The trigger-kubeflow job must run on the self-hosted Windows runner.
+
+The workflow should pass these values to trigger_kubeflow.py:
+
+- Git commit SHA
+
+- GitHub Actions run ID
+
+- Docker image tag
+
+- Model version
+
+- Model threshold
+
+- MLflow tracking URI
+
+KUBEFLOW_ENDPOINT should use the API base:
+
+http://localhost:8080/pipeline
+
+Do not use the dashboard UI route:
+
+http://localhost:8080/_/pipeline
+
+===============================================================================
+11. KUBEFLOW PIPELINE — CHECK RUNS
+===============================================================================
+
+Open the Kubeflow dashboard:
+
+http://localhost:8080/_/pipeline/?ns=kubeflow-user-example-com#/runs
+
+Select the latest Day 14 run.
+
+Expected tasks:
+
+- validate-model
+
+- track-execution
+
+validate-model checks the five expected model features and threshold.
+
+track-execution:
+
+- Finds a ready KServe predictor pod.
+
+- Uses Kubernetes port-forward to reach the predictor directly.
+
+- Downloads the 300-row evaluation CSV.
+
+- Sends records to KServe in batches of 25.
+
+- Collects predictions and anomaly scores.
+
+- Calculates classification metrics.
+
+- Logs metrics and artifacts to MLflow.
+
+===============================================================================
+12. DAY 14 — KUBEFLOW SERVICE ACCOUNT TOKEN
+===============================================================================
+
+The trigger script obtains a short-lived token using this command.
+
+Run only if you need to understand or manually reproduce token creation:
+
+kubectl create token default
+-n kubeflow-user-example-com
+–duration=10m
+
+The token is sensitive. Do not commit it or print it in GitHub Actions logs.
+
+trigger_kubeflow.py should use the token in the KFP client:
+
+Client(
+
+host=endpoint,
+
+existing_token=token,
+
+namespace=“kubeflow-user-example-com”,
+
+)
+
+Keep the endpoint at:
+
+http://localhost:8080/pipeline
+
+===============================================================================
+13. MLflow — VERIFY MODEL METRICS
+===============================================================================
+
+Open MLflow in your browser:
+
+http://localhost:5000
+
+Select experiment:
+
+Cyber-Attack-Detection-Day14
+
+Open the latest GitHub run.
+
+Expected logged metrics:
+
+model_validation_passed
+
+accuracy
+
+precision
+
+recall
+
+f1_score
+
+threshold
+
+true_negative
+
+false_positive
+
+false_negative
+
+true_positive
+
+Detailed classification metrics:
+
+classification_report_normal_precision
+
+classification_report_normal_recall
+
+classification_report_normal_f1_score
+
+classification_report_normal_support
+
+classification_report_anomaly_precision
+
+classification_report_anomaly_recall
+
+classification_report_anomaly_f1_score
+
+classification_report_anomaly_support
+
+classification_report_macro_avg_precision
+
+classification_report_macro_avg_recall
+
+classification_report_macro_avg_f1_score
+
+classification_report_macro_avg_support
+
+classification_report_weighted_avg_precision
+
+classification_report_weighted_avg_recall
+
+classification_report_weighted_avg_f1_score
+
+classification_report_weighted_avg_support
+
+Expected evaluation artifacts:
+
+evaluation/predictions.csv
+
+evaluation/confusion_matrix.csv
+
+evaluation/classification_report.json
+
+evaluation/evaluation_summary.json
+
+These metrics are calculated from the deployed KServe model predictions
+
+compared against the is_anomaly ground-truth column in test.csv.
+
+Do not assume the values will equal historical Day 12 metrics.
+
+They are recalculated from the deployed model on this evaluation dataset.
+
+===============================================================================
+14. USEFUL KUBERNETES COMMANDS
+===============================================================================
+
+Current Kubernetes context:
+
+kubectl config current-context
+
+Nodes:
+
+kubectl get nodes
+
+Kubeflow pods:
+
+kubectl get pods -n kubeflow
+
+User namespace pods:
+
+kubectl get pods -n kubeflow-user-example-com
+
+KServe InferenceService:
+
+kubectl get inferenceservice cyber-attack-model
+-n kubeflow-user-example-com
+
+Predictor pods:
+
+kubectl get pods
+-n kubeflow-user-example-com
+-l
+serving.kserve.io/inferenceservice=cyber-attack-model,component=predictor
+
+Service account:
+
+kubectl get serviceaccount default
+-n kubeflow-user-example-com
+
+Role:
+
+kubectl get role day14-kubeflow-pipeline-access
+-n kubeflow-user-example-com
+
+RoleBinding:
+
+kubectl get rolebinding day14-kubeflow-pipeline-access
+-n kubeflow-user-example-com
+
+Inspect a predictor pod’s logs (replace pod name):
+
+kubectl logs
+-n kubeflow-user-example-com
+
+===============================================================================
+15. USEFUL GIT COMMANDS
+===============================================================================
+
+Confirm current branch:
+
+git branch –show-current
+
+Check changes:
+
+git status
+
+Pull latest branch changes:
+
+git pull origin feature/Day14
+
+Stage all Day 14 changes:
+
+git add “Day 14” “.github/workflows/day14-integrated-mlops.yml”
+
+Commit:
+
+git commit -m “Update Day 14 MLOps pipeline”
+
+Push:
+
+git push origin feature/Day14
+
+===============================================================================
+16. TROUBLESHOOTING NOTES FROM THE DAY 14 BUILD
+===============================================================================
+
+A. GitHub runner is offline or workflow waits for a runner:
+
+Start the runner terminal:
+
+cd /d/actions-runner ./run.cmd # # Check GitHub repository Settings >
+Actions > Runners. # Confirm runner is Online and labels match: #
+self-hosted, Windows, X64
+
+B. “pwsh: command not found”:
+
+Use shell: powershell in the workflow for the Windows runner.
+
+C. setup-python script execution policy error:
+
+Run once:
+
+powershell.exe -NoProfile -Command “Set-ExecutionPolicy -Scope
+CurrentUser -ExecutionPolicy RemoteSigned -Force”
+
+D. KFP API returns “Cannot POST /_/pipeline/apis/…“:
+
+Use:
+
+http://localhost:8080/pipeline
+
+The /_/pipeline path is the dashboard UI route.
+
+E. KFP says experiment namespace is empty:
+
+Set namespace in the KFP Client:
+
+namespace=“kubeflow-user-example-com”
+
+F. KFP says default service account is unauthorized:
+
+Apply:
+
+kubectl apply -f “Day 14/k8s/pipeline-rbac.yaml”
+
+G. KFP component says “Unknown return type: inspect._empty”:
+
+Give every component an explicit supported return annotation.
+
+For a component that returns no value, use -> None.
+
+Recompile the pipeline YAML after editing component code.
+
+H. Kubeflow runs old component code:
+
+Recompile and commit the updated YAML:
+
+cd “Day 14”
+
+MSYS_NO_PATHCONV=1 docker run –rm
+-v “$(cygpath -m "$PWD”):/workspace”
+-w /workspace
+python:3.11-slim
+bash -c “pip install –no-cache-dir -r requirements.txt && python
+scripts/compile_pipeline.py”
+
+cd ..
+
+git add “Day 14/compiled/integrated_mlops_pipeline.yaml” git commit -m
+“Regenerate compiled Day 14 pipeline” git push origin feature/Day14
+
+I. KServe returns HTTP 403 through the predictor Service:
+
+Day 14 uses Kubernetes port-forwarding directly to the ready predictor pod.
+
+The service account needs:
+
+- pods: get, list
+
+- pods/portforward: create
+
+These permissions are included in Day 14/k8s/pipeline-rbac.yaml.
+
+Reapply after changing the RBAC file:
+
+kubectl apply -f “Day 14/k8s/pipeline-rbac.yaml”
+
+J. KServe prediction response parsing fails:
+
+The Day 14 component expects:
+
+{
+
+“predictions”: [
+
+{
+
+“prediction”: “NORMAL”,
+
+“is_anomaly”: false,
+
+“anomaly_score”: 0.90,
+
+“threshold”: 1.3165
+
+}
+
+]
+
+}
+
+It also supports prediction labels NORMAL/ANOMALY and 0/1.
+
+If the model response schema changes, update the parser to match it.
+
+K. MLflow cannot be reached:
+
+The component uses:
+
+http://host.docker.internal:5000
+
+Confirm MLflow is running on the Windows host and that Docker containers
+
+can reach it. Do not replace this with localhost inside a Kubernetes pod.
+
+L. pip dependency warnings:
+
+KFP executor images may display dependency resolver warnings.
+
+Do not upgrade the host Python environment or KFP version just because
+
+these warnings appear. Check the actual component traceback to identify
+
+the failing operation.
+
+===============================================================================
+17. FINAL DAY 14 DEMO CHECKLIST
+===============================================================================
+
+[ ] Docker Desktop is running. [ ] kind cluster is running. [ ] Kubeflow
+pods are healthy. [ ] KServe InferenceService is Ready. [ ] MLflow
+server is running on port 5000. [ ] GitHub Docker Hub secrets are
+configured. [ ] Self-hosted Windows x64 runner is Online. [ ] Runner
+terminal remains open. [ ] GitHub workflow uses shell: powershell. [ ]
+GitHub workflow targets self-hosted, Windows, X64. [ ] KUBEFLOW_ENDPOINT
+is http://localhost:8080/pipeline. [ ] KFP client uses namespace
+kubeflow-user-example-com. [ ] Day 14 RBAC Role and RoleBinding are
+applied. [ ] Day 14 test.csv is committed. [ ] Compiled pipeline YAML is
+committed. [ ] GitHub Actions validate job passes. [ ] Docker image
+build-and-push job passes. [ ] trigger-kubeflow job submits a run. [ ]
+Kubeflow validate-model task passes. [ ] Kubeflow track-execution task
+passes. [ ] All 300 test rows receive KServe predictions. [ ] Accuracy,
+precision, recall and F1 are logged. [ ] Confusion matrix and
+predictions CSV are logged as artifacts. [ ] MLflow run contains GitHub
+and Kubeflow metadata.
+
+===============================================================================
+END OF DAY 14 COMMAND REFERENCE
+===============================================================================
+
