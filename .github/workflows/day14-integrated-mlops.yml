@@ -100,8 +100,10 @@ jobs:
       - name: Trigger Kubeflow Pipeline
         shell: powershell
         env:
-          KUBEFLOW_ENDPOINT: ${{ secrets.KUBEFLOW_ENDPOINT }}
+          KUBEFLOW_ENDPOINT: http://localhost:8080/pipeline
         run: |
+          Write-Host "Using Kubeflow endpoint: $env:KUBEFLOW_ENDPOINT"
+
           py -3.11 "Day 14/scripts/trigger_kubeflow.py" `
             --pipeline-file "Day 14/compiled/integrated_mlops_pipeline.yaml" `
             --commit-sha "${{ github.sha }}" `
