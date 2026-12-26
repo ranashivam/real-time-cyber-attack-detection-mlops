@@ -9,7 +9,7 @@ from components.mlflow_tracking import track_execution
 )
 def validate_model(
     model_threshold: float,
-):
+) -> str:
     import math
 
     expected_features = [
@@ -30,6 +30,9 @@ def validate_model(
 
     if set(actual_features) != set(expected_features):
         raise ValueError("Model feature schema mismatch.")
+
+    if len(actual_features) != len(set(actual_features)):
+        raise ValueError("Duplicate model features detected.")
 
     if not math.isfinite(model_threshold) or model_threshold <= 0:
         raise ValueError("Invalid model threshold.")
@@ -63,7 +66,7 @@ def integrated_mlops_pipeline(
         model_version=model_version,
         model_threshold=model_threshold,
         validation_passed=1,
-        validation_message="MODEL_VALIDATION_PASSED",
+        validation_message=validation_task.output,
         mlflow_tracking_uri=mlflow_tracking_uri,
     )
 
