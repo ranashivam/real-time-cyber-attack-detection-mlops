@@ -31,6 +31,7 @@ def main():
     client = Client(
         host=endpoint,
         existing_token=token,
+        namespace="kubeflow-user-example-com",
     )
 
     run = client.create_run_from_pipeline_package(
