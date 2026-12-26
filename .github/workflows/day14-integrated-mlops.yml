@@ -89,7 +89,7 @@ jobs:
           python -m pip install "kfp==2.4.0"
 
       - name: Trigger pipeline
-        shell: pwsh
+        shell: powershell
         env:
           KUBEFLOW_ENDPOINT: http://localhost:8080/_/pipeline
         run: |
