@@ -7,7 +7,7 @@ from components.mlflow_tracking import track_execution
 @dsl.component(
     base_image="python:3.11-slim",
 )
-def validate_model(model_threshold: float):
+def validate_model(model_threshold: float) -> None:
     import math
 
     expected_features = [
@@ -50,7 +50,6 @@ def integrated_mlops_pipeline(
     model_threshold: float = 1.316508753136059,
     mlflow_tracking_uri: str = "http://host.docker.internal:5000",
 ):
-
     validation_task = validate_model(
         model_threshold=model_threshold
     )
