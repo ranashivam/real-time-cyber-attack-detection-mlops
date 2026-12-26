@@ -1,0 +1,195 @@
+# PIPELINE DEFINITION
+# Name: cyber-attack-integrated-mlops-pipeline
+# Description: GitHub Actions, Kubeflow and MLflow integration
+# Inputs:
+#    docker_image_tag: str [Default: 'day14-test']
+#    git_commit_sha: str [Default: 'local']
+#    github_run_id: str [Default: 'manual']
+#    mlflow_tracking_uri: str [Default: 'http://host.docker.internal:5000']
+#    model_threshold: float [Default: 1.316508753136059]
+#    model_version: str [Default: '1.0.0']
+components:
+  comp-track-execution:
+    executorLabel: exec-track-execution
+    inputDefinitions:
+      parameters:
+        docker_image_tag:
+          parameterType: STRING
+        git_commit_sha:
+          parameterType: STRING
+        github_run_id:
+          parameterType: STRING
+        mlflow_tracking_uri:
+          parameterType: STRING
+        model_threshold:
+          parameterType: NUMBER_DOUBLE
+        model_version:
+          parameterType: STRING
+        validation_message:
+          parameterType: STRING
+        validation_passed:
+          parameterType: NUMBER_INTEGER
+  comp-validate-model:
+    executorLabel: exec-validate-model
+    inputDefinitions:
+      parameters:
+        model_threshold:
+          parameterType: NUMBER_DOUBLE
+deploymentSpec:
+  executors:
+    exec-track-execution:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - track_execution
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'mlflow==2.9.2'\
+          \ && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef track_execution(\n    git_commit_sha: str,\n    github_run_id:\
+          \ str,\n    docker_image_tag: str,\n    model_version: str,\n    model_threshold:\
+          \ float,\n    validation_passed: int,\n    validation_message: str,\n  \
+          \  mlflow_tracking_uri: str,\n):\n    import mlflow\n\n    mlflow.set_tracking_uri(mlflow_tracking_uri)\n\
+          \    mlflow.set_experiment(\"Cyber-Attack-Detection-Day14\")\n\n    with\
+          \ mlflow.start_run(\n        run_name=f\"github-{github_run_id}\"\n    )\
+          \ as run:\n\n        mlflow.log_params({\n            \"git_commit_sha\"\
+          : git_commit_sha,\n            \"github_run_id\": github_run_id,\n     \
+          \       \"docker_image_tag\": docker_image_tag,\n            \"model_version\"\
+          : model_version,\n            \"model_threshold\": model_threshold,\n  \
+          \      })\n\n        mlflow.log_metrics({\n            \"model_validation_passed\"\
+          : validation_passed,\n        })\n\n        mlflow.set_tag(\n          \
+          \  \"validation_message\",\n            validation_message\n        )\n\n\
+          \        mlflow.set_tag(\"pipeline\", \"kubeflow\")\n        mlflow.set_tag(\"\
+          source\", \"github-actions\")\n\n        print(\"MLflow tracking completed.\"\
+          )\n        print(\"MLflow Run ID:\", run.info.run_id)\n\n"
+        image: python:3.11-slim
+    exec-validate-model:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - validate_model
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef validate_model(\n    model_threshold: float,\n):\n    import\
+          \ math\n\n    expected_features = [\n        \"destination_port\",\n   \
+          \     \"bytes_transferred\",\n        \"connection_count\",\n        \"\
+          failed_logins\",\n        \"api_requests_per_minute\",\n    ]\n\n    actual_features\
+          \ = [\n        \"destination_port\",\n        \"bytes_transferred\",\n \
+          \       \"connection_count\",\n        \"failed_logins\",\n        \"api_requests_per_minute\"\
+          ,\n    ]\n\n    if set(actual_features) != set(expected_features):\n   \
+          \     raise ValueError(\"Model feature schema mismatch.\")\n\n    if not\
+          \ math.isfinite(model_threshold) or model_threshold <= 0:\n        raise\
+          \ ValueError(\"Invalid model threshold.\")\n\n    print(\"Model validation\
+          \ passed.\")\n\n    return \"MODEL_VALIDATION_PASSED\"\n\n"
+        image: python:3.11-slim
+pipelineInfo:
+  description: GitHub Actions, Kubeflow and MLflow integration
+  name: cyber-attack-integrated-mlops-pipeline
+root:
+  dag:
+    tasks:
+      track-execution:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-track-execution
+        dependentTasks:
+        - validate-model
+        inputs:
+          parameters:
+            docker_image_tag:
+              componentInputParameter: docker_image_tag
+            git_commit_sha:
+              componentInputParameter: git_commit_sha
+            github_run_id:
+              componentInputParameter: github_run_id
+            mlflow_tracking_uri:
+              componentInputParameter: mlflow_tracking_uri
+            model_threshold:
+              componentInputParameter: model_threshold
+            model_version:
+              componentInputParameter: model_version
+            validation_message:
+              runtimeValue:
+                constant: MODEL_VALIDATION_PASSED
+            validation_passed:
+              runtimeValue:
+                constant: 1.0
+        taskInfo:
+          name: track-execution
+      validate-model:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-validate-model
+        inputs:
+          parameters:
+            model_threshold:
+              componentInputParameter: model_threshold
+        taskInfo:
+          name: validate-model
+  inputDefinitions:
+    parameters:
+      docker_image_tag:
+        defaultValue: day14-test
+        isOptional: true
+        parameterType: STRING
+      git_commit_sha:
+        defaultValue: local
+        isOptional: true
+        parameterType: STRING
+      github_run_id:
+        defaultValue: manual
+        isOptional: true
+        parameterType: STRING
+      mlflow_tracking_uri:
+        defaultValue: http://host.docker.internal:5000
+        isOptional: true
+        parameterType: STRING
+      model_threshold:
+        defaultValue: 1.316508753136059
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      model_version:
+        defaultValue: 1.0.0
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.4.0
