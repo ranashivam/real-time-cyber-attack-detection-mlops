@@ -107,17 +107,18 @@ deploymentSpec:
 
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
-          \ *\n\ndef validate_model(\n    model_threshold: float,\n):\n    import\
-          \ math\n\n    expected_features = [\n        \"destination_port\",\n   \
-          \     \"bytes_transferred\",\n        \"connection_count\",\n        \"\
-          failed_logins\",\n        \"api_requests_per_minute\",\n    ]\n\n    actual_features\
-          \ = [\n        \"destination_port\",\n        \"bytes_transferred\",\n \
-          \       \"connection_count\",\n        \"failed_logins\",\n        \"api_requests_per_minute\"\
-          ,\n    ]\n\n    if set(actual_features) != set(expected_features):\n   \
-          \     raise ValueError(\"Model feature schema mismatch.\")\n\n    if not\
-          \ math.isfinite(model_threshold) or model_threshold <= 0:\n        raise\
-          \ ValueError(\"Invalid model threshold.\")\n\n    print(\"Model validation\
-          \ passed.\")\n\n    return \"MODEL_VALIDATION_PASSED\"\n\n"
+          \ *\n\ndef validate_model(model_threshold: float) -> None:\n    import math\n\
+          \n    expected_features = [\n        \"destination_port\",\n        \"bytes_transferred\"\
+          ,\n        \"connection_count\",\n        \"failed_logins\",\n        \"\
+          api_requests_per_minute\",\n    ]\n\n    actual_features = [\n        \"\
+          destination_port\",\n        \"bytes_transferred\",\n        \"connection_count\"\
+          ,\n        \"failed_logins\",\n        \"api_requests_per_minute\",\n  \
+          \  ]\n\n    if len(actual_features) != len(set(actual_features)):\n    \
+          \    raise ValueError(\"Duplicate model features detected.\")\n\n    if\
+          \ set(actual_features) != set(expected_features):\n        raise ValueError(\"\
+          Model feature schema mismatch.\")\n\n    if not math.isfinite(model_threshold)\
+          \ or model_threshold <= 0:\n        raise ValueError(\"Invalid model threshold.\"\
+          )\n\n    print(\"MODEL_VALIDATION_PASSED\")\n\n"
         image: python:3.11-slim
 pipelineInfo:
   description: GitHub Actions, Kubeflow and MLflow integration
