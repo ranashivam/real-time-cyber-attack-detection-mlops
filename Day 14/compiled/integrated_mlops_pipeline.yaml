@@ -5,9 +5,12 @@
 #    docker_image_tag: str [Default: 'day14-test']
 #    git_commit_sha: str [Default: 'local']
 #    github_run_id: str [Default: 'manual']
+#    inference_namespace: str [Default: 'kubeflow-user-example-com']
+#    inference_service_name: str [Default: 'cyber-attack-model']
 #    mlflow_tracking_uri: str [Default: 'http://host.docker.internal:5000']
 #    model_threshold: float [Default: 1.316508753136059]
 #    model_version: str [Default: '1.0.0']
+#    test_data_url: str [Default: 'https://raw.githubusercontent.com/ranashivam/real-time-cyber-attack-detection-mlops/feature/Day14/Day%2014/data/evaluation/test.csv']
 components:
   comp-track-execution:
     executorLabel: exec-track-execution
@@ -19,11 +22,17 @@ components:
           parameterType: STRING
         github_run_id:
           parameterType: STRING
+        inference_namespace:
+          parameterType: STRING
+        inference_service_name:
+          parameterType: STRING
         mlflow_tracking_uri:
           parameterType: STRING
         model_threshold:
           parameterType: NUMBER_DOUBLE
         model_version:
+          parameterType: STRING
+        test_data_url:
           parameterType: STRING
         validation_message:
           parameterType: STRING
@@ -35,6 +44,10 @@ components:
       parameters:
         model_threshold:
           parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
 deploymentSpec:
   executors:
     exec-track-execution:
@@ -52,7 +65,8 @@ deploymentSpec:
           \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.4.0'\
           \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"'  &&\
           \  python3 -m pip install --quiet --no-warn-script-location 'mlflow==2.9.2'\
-          \ && \"$0\" \"$@\"\n"
+          \ 'pandas' 'scikit-learn' 'requests' 'kubernetes==29.0.0' && \"$0\" \"$@\"\
+          \n"
         - sh
         - -ec
         - 'program_path=$(mktemp -d)
@@ -67,19 +81,179 @@ deploymentSpec:
           \ *\n\ndef track_execution(\n    git_commit_sha: str,\n    github_run_id:\
           \ str,\n    docker_image_tag: str,\n    model_version: str,\n    model_threshold:\
           \ float,\n    validation_passed: int,\n    validation_message: str,\n  \
-          \  mlflow_tracking_uri: str,\n):\n    import mlflow\n\n    mlflow.set_tracking_uri(mlflow_tracking_uri)\n\
-          \    mlflow.set_experiment(\"Cyber-Attack-Detection-Day14\")\n\n    with\
-          \ mlflow.start_run(\n        run_name=f\"github-{github_run_id}\"\n    )\
-          \ as run:\n\n        mlflow.log_params({\n            \"git_commit_sha\"\
-          : git_commit_sha,\n            \"github_run_id\": github_run_id,\n     \
-          \       \"docker_image_tag\": docker_image_tag,\n            \"model_version\"\
-          : model_version,\n            \"model_threshold\": model_threshold,\n  \
-          \      })\n\n        mlflow.log_metrics({\n            \"model_validation_passed\"\
-          : validation_passed,\n        })\n\n        mlflow.set_tag(\n          \
-          \  \"validation_message\",\n            validation_message\n        )\n\n\
-          \        mlflow.set_tag(\"pipeline\", \"kubeflow\")\n        mlflow.set_tag(\"\
-          source\", \"github-actions\")\n\n        print(\"MLflow tracking completed.\"\
-          )\n        print(\"MLflow Run ID:\", run.info.run_id)\n\n"
+          \  mlflow_tracking_uri: str,\n    inference_service_name: str,\n    inference_namespace:\
+          \ str,\n    test_data_url: str,\n):\n    import json\n    import tempfile\n\
+          \    from pathlib import Path\n\n    import mlflow\n    import pandas as\
+          \ pd\n    import requests\n\n    from sklearn.metrics import (\n       \
+          \ accuracy_score,\n        precision_score,\n        recall_score,\n   \
+          \     f1_score,\n        confusion_matrix,\n        classification_report,\n\
+          \    )\n\n    from kubernetes import client, config\n\n    FEATURES = [\n\
+          \        \"destination_port\",\n        \"bytes_transferred\",\n       \
+          \ \"connection_count\",\n        \"failed_logins\",\n        \"api_requests_per_minute\"\
+          ,\n    ]\n\n    # --------------------------------------------------\n \
+          \   # Connect to the existing MLflow server\n    # --------------------------------------------------\n\
+          \n    mlflow.set_tracking_uri(mlflow_tracking_uri)\n\n    mlflow.set_experiment(\n\
+          \        \"Cyber-Attack-Detection-Day14\"\n    )\n\n    # --------------------------------------------------\n\
+          \    # Find the latest ready KServe predictor revision\n    # --------------------------------------------------\n\
+          \n    config.load_incluster_config()\n\n    custom_api = client.CustomObjectsApi()\n\
+          \n    service = custom_api.get_namespaced_custom_object(\n        group=\"\
+          serving.kserve.io\",\n        version=\"v1beta1\",\n        namespace=inference_namespace,\n\
+          \        plural=\"inferenceservices\",\n        name=inference_service_name,\n\
+          \    )\n\n    status = service.get(\"status\", {})\n\n    predictor_status\
+          \ = (\n        status.get(\"components\", {})\n        .get(\"predictor\"\
+          , {})\n    )\n\n    ready_revision = (\n        predictor_status.get(\"\
+          latestReadyRevision\")\n        or status.get(\"latestReadyRevisionName\"\
+          )\n    )\n\n    if not ready_revision:\n        raise RuntimeError(\n  \
+          \          \"Could not find the latest ready KServe predictor revision.\"\
+          \n        )\n\n    predictor_host = (\n        f\"http://{ready_revision}.\"\
+          \n        f\"{inference_namespace}.svc.cluster.local\"\n    )\n\n    prediction_url\
+          \ = (\n        f\"{predictor_host}/v1/models/\"\n        f\"{inference_service_name}:predict\"\
+          \n    )\n\n    print(\"KServe predictor:\", prediction_url)\n\n    # --------------------------------------------------\n\
+          \    # Download the evaluation dataset\n    # --------------------------------------------------\n\
+          \n    response = requests.get(\n        test_data_url,\n        timeout=60,\n\
+          \    )\n    response.raise_for_status()\n\n    with tempfile.TemporaryDirectory()\
+          \ as temp_dir:\n\n        temp_path = Path(temp_dir)\n\n        dataset_path\
+          \ = temp_path / \"test.csv\"\n\n        dataset_path.write_bytes(response.content)\n\
+          \n        dataset = pd.read_csv(dataset_path)\n\n        if len(dataset)\
+          \ != 300:\n            raise ValueError(\n                f\"Expected 300\
+          \ test records, found {len(dataset)}.\"\n            )\n\n        required_columns\
+          \ = FEATURES + [\"is_anomaly\"]\n\n        missing_columns = [\n       \
+          \     column\n            for column in required_columns\n            if\
+          \ column not in dataset.columns\n        ]\n\n        if missing_columns:\n\
+          \            raise ValueError(\n                f\"Missing dataset columns:\
+          \ {missing_columns}\"\n            )\n\n        if dataset[\"is_anomaly\"\
+          ].isna().any():\n            raise ValueError(\n                \"Dataset\
+          \ contains missing actual labels.\"\n            )\n\n        X = dataset[FEATURES].copy()\n\
+          \n        y_true = dataset[\"is_anomaly\"].astype(int).tolist()\n\n    \
+          \    if not set(y_true).issubset({0, 1}):\n            raise ValueError(\n\
+          \                \"is_anomaly must contain only 0 and 1.\"\n           \
+          \ )\n\n        # --------------------------------------------------\n  \
+          \      # Send all 300 records to KServe in batches\n        # --------------------------------------------------\n\
+          \n        predictions = []\n        anomaly_scores = []\n\n        batch_size\
+          \ = 25\n\n        for start in range(0, len(X), batch_size):\n\n       \
+          \     batch = X.iloc[\n                start:start + batch_size\n      \
+          \      ]\n\n            instances = batch.to_dict(\n                orient=\"\
+          records\"\n            )\n\n            payload = {\n                \"\
+          instances\": instances\n            }\n\n            prediction_response\
+          \ = requests.post(\n                prediction_url,\n                json=payload,\n\
+          \                timeout=120,\n            )\n\n            prediction_response.raise_for_status()\n\
+          \n            result = prediction_response.json()\n\n            batch_predictions\
+          \ = result.get(\"predictions\")\n\n            if not isinstance(batch_predictions,\
+          \ list):\n                raise ValueError(\n                    \"KServe\
+          \ response does not contain \"\n                    \"a predictions list.\"\
+          \n                )\n\n            if len(batch_predictions) != len(instances):\n\
+          \                raise ValueError(\n                    \"KServe returned\
+          \ a different number of \"\n                    \"predictions than submitted\
+          \ records.\"\n                )\n\n            for item in batch_predictions:\n\
+          \n                if not isinstance(item, dict):\n                    raise\
+          \ ValueError(\n                        f\"Unexpected prediction format:\
+          \ {item}\"\n                    )\n\n                if \"is_anomaly\" in\
+          \ item:\n                    predicted = int(bool(item[\"is_anomaly\"]))\n\
+          \n                elif \"prediction\" in item:\n                    label\
+          \ = str(item[\"prediction\"]).upper()\n\n                    if label in\
+          \ (\"ANOMALY\", \"ATTACK\", \"1\"):\n                        predicted =\
+          \ 1\n                    elif label in (\"NORMAL\", \"0\"):\n          \
+          \              predicted = 0\n                    else:\n              \
+          \          raise ValueError(\n                            f\"Unknown prediction\
+          \ label: {label}\"\n                        )\n\n                else:\n\
+          \                    raise ValueError(\n                        \"Prediction\
+          \ response is missing \"\n                        \"is_anomaly or prediction.\"\
+          \n                    )\n\n                predictions.append(predicted)\n\
+          \n                anomaly_scores.append(\n                    item.get(\"\
+          anomaly_score\")\n                )\n\n        if len(predictions) != len(dataset):\n\
+          \            raise RuntimeError(\n                \"Evaluation did not produce\
+          \ exactly \"\n                \"300 predictions.\"\n            )\n\n  \
+          \      print(\"Successfully evaluated all 300 records.\")\n\n        # --------------------------------------------------\n\
+          \        # Calculate the original classification metrics\n        # --------------------------------------------------\n\
+          \n        accuracy = accuracy_score(\n            y_true,\n            predictions,\n\
+          \        )\n\n        precision = precision_score(\n            y_true,\n\
+          \            predictions,\n            zero_division=0,\n        )\n\n \
+          \       recall = recall_score(\n            y_true,\n            predictions,\n\
+          \            zero_division=0,\n        )\n\n        f1 = f1_score(\n   \
+          \         y_true,\n            predictions,\n            zero_division=0,\n\
+          \        )\n\n        matrix = confusion_matrix(\n            y_true,\n\
+          \            predictions,\n            labels=[0, 1],\n        )\n\n   \
+          \     tn, fp, fn, tp = matrix.ravel()\n\n        report = classification_report(\n\
+          \            y_true,\n            predictions,\n            labels=[0, 1],\n\
+          \            target_names=[\"normal\", \"anomaly\"],\n            output_dict=True,\n\
+          \            zero_division=0,\n        )\n\n        metrics = {\n      \
+          \      \"model_validation_passed\": validation_passed,\n            \"accuracy\"\
+          : float(accuracy),\n            \"precision\": float(precision),\n     \
+          \       \"recall\": float(recall),\n            \"f1_score\": float(f1),\n\
+          \            \"threshold\": float(model_threshold),\n            \"true_negative\"\
+          : int(tn),\n            \"false_positive\": int(fp),\n            \"false_negative\"\
+          : int(fn),\n            \"true_positive\": int(tp),\n        }\n\n     \
+          \   # Preserve detailed classification report metrics.\n        for class_name\
+          \ in (\"normal\", \"anomaly\"):\n            for metric_name in (\n    \
+          \            \"precision\",\n                \"recall\",\n             \
+          \   \"f1-score\",\n                \"support\",\n            ):\n      \
+          \          metrics[\n                    f\"classification_report_{class_name}_{metric_name.replace('-',\
+          \ '_')}\"\n                ] = float(report[class_name][metric_name])\n\n\
+          \        for metric_name in (\n            \"macro avg\",\n            \"\
+          weighted avg\",\n        ):\n            safe_name = metric_name.replace(\"\
+          \ \", \"_\")\n\n            for key in (\n                \"precision\"\
+          ,\n                \"recall\",\n                \"f1-score\",\n        \
+          \        \"support\",\n            ):\n                metrics[\n      \
+          \              f\"classification_report_{safe_name}_{key.replace('-', '_')}\"\
+          \n                ] = float(report[metric_name][key])\n\n        # --------------------------------------------------\n\
+          \        # Save evaluation artifacts\n        # --------------------------------------------------\n\
+          \n        predictions_df = dataset.copy()\n\n        predictions_df[\"predicted_is_anomaly\"\
+          ] = predictions\n\n        predictions_df[\"anomaly_score\"] = anomaly_scores\n\
+          \n        predictions_df[\"model_threshold\"] = model_threshold\n\n    \
+          \    predictions_path = (\n            temp_path / \"predictions.csv\"\n\
+          \        )\n\n        predictions_df.to_csv(\n            predictions_path,\n\
+          \            index=False,\n        )\n\n        confusion_path = (\n   \
+          \         temp_path / \"confusion_matrix.csv\"\n        )\n\n        pd.DataFrame(\n\
+          \            matrix,\n            index=[\"actual_normal\", \"actual_anomaly\"\
+          ],\n            columns=[\"predicted_normal\", \"predicted_anomaly\"],\n\
+          \        ).to_csv(confusion_path)\n\n        report_path = (\n         \
+          \   temp_path / \"classification_report.json\"\n        )\n\n        with\
+          \ report_path.open(\"w\", encoding=\"utf-8\") as file:\n            json.dump(report,\
+          \ file, indent=4)\n\n        dataset_summary_path = (\n            temp_path\
+          \ / \"evaluation_summary.json\"\n        )\n\n        with dataset_summary_path.open(\n\
+          \            \"w\",\n            encoding=\"utf-8\",\n        ) as file:\n\
+          \            json.dump(\n                {\n                    \"total_records\"\
+          : len(dataset),\n                    \"normal_records\": int(\n        \
+          \                sum(value == 0 for value in y_true)\n                 \
+          \   ),\n                    \"anomaly_records\": int(\n                \
+          \        sum(value == 1 for value in y_true)\n                    ),\n \
+          \                   \"predicted_normal\": int(\n                       \
+          \ sum(value == 0 for value in predictions)\n                    ),\n   \
+          \                 \"predicted_anomaly\": int(\n                        sum(value\
+          \ == 1 for value in predictions)\n                    ),\n             \
+          \       \"metrics\": metrics,\n                },\n                file,\n\
+          \                indent=4,\n            )\n\n        # --------------------------------------------------\n\
+          \        # Record everything in one MLflow run\n        # --------------------------------------------------\n\
+          \n        with mlflow.start_run(\n            run_name=f\"github-{github_run_id}\"\
+          \n        ) as run:\n\n            mlflow.log_params({\n               \
+          \ \"git_commit_sha\": git_commit_sha,\n                \"github_run_id\"\
+          : github_run_id,\n                \"docker_image_tag\": docker_image_tag,\n\
+          \                \"model_version\": model_version,\n                \"model_threshold\"\
+          : model_threshold,\n                \"inference_service\": inference_service_name,\n\
+          \                \"evaluation_dataset\": \"test.csv\",\n               \
+          \ \"evaluation_records\": len(dataset),\n                \"evaluation_batch_size\"\
+          : batch_size,\n            })\n\n            mlflow.log_metrics(metrics)\n\
+          \n            mlflow.set_tags({\n                \"validation_message\"\
+          : validation_message,\n                \"pipeline\": \"kubeflow\",\n   \
+          \             \"source\": \"github-actions\",\n                \"evaluation_source\"\
+          : \"deployed-kserve-model\",\n                \"evaluation_status\": \"\
+          completed\",\n            })\n\n            mlflow.log_artifact(\n     \
+          \           str(predictions_path),\n                artifact_path=\"evaluation\"\
+          ,\n            )\n\n            mlflow.log_artifact(\n                str(confusion_path),\n\
+          \                artifact_path=\"evaluation\",\n            )\n\n      \
+          \      mlflow.log_artifact(\n                str(report_path),\n       \
+          \         artifact_path=\"evaluation\",\n            )\n\n            mlflow.log_artifact(\n\
+          \                str(dataset_summary_path),\n                artifact_path=\"\
+          evaluation\",\n            )\n\n            print(\"----------------------------------\"\
+          )\n            print(\"MODEL EVALUATION COMPLETED\")\n            print(\"\
+          ----------------------------------\")\n            print(\"Records:\", len(dataset))\n\
+          \            print(\"Accuracy:\", accuracy)\n            print(\"Precision:\"\
+          , precision)\n            print(\"Recall:\", recall)\n            print(\"\
+          F1 Score:\", f1)\n            print(\"Threshold:\", model_threshold)\n \
+          \           print(\"TN:\", tn)\n            print(\"FP:\", fp)\n       \
+          \     print(\"FN:\", fn)\n            print(\"TP:\", tp)\n            print(\"\
+          ----------------------------------\")\n            print(\"MLflow Run ID:\"\
+          , run.info.run_id)\n            print(\"MLflow tracking completed.\")\n\n"
         image: python:3.11-slim
     exec-validate-model:
       container:
@@ -107,7 +281,7 @@ deploymentSpec:
 
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
-          \ *\n\ndef validate_model(model_threshold: float) -> None:\n    import math\n\
+          \ *\n\ndef validate_model(model_threshold: float) -> str:\n    import math\n\
           \n    expected_features = [\n        \"destination_port\",\n        \"bytes_transferred\"\
           ,\n        \"connection_count\",\n        \"failed_logins\",\n        \"\
           api_requests_per_minute\",\n    ]\n\n    actual_features = [\n        \"\
@@ -118,7 +292,8 @@ deploymentSpec:
           \ set(actual_features) != set(expected_features):\n        raise ValueError(\"\
           Model feature schema mismatch.\")\n\n    if not math.isfinite(model_threshold)\
           \ or model_threshold <= 0:\n        raise ValueError(\"Invalid model threshold.\"\
-          )\n\n    print(\"MODEL_VALIDATION_PASSED\")\n\n"
+          )\n\n    print(\"MODEL_VALIDATION_PASSED\")\n\n    return \"MODEL_VALIDATION_PASSED\"\
+          \n\n"
         image: python:3.11-slim
 pipelineInfo:
   description: GitHub Actions, Kubeflow and MLflow integration
@@ -141,15 +316,22 @@ root:
               componentInputParameter: git_commit_sha
             github_run_id:
               componentInputParameter: github_run_id
+            inference_namespace:
+              componentInputParameter: inference_namespace
+            inference_service_name:
+              componentInputParameter: inference_service_name
             mlflow_tracking_uri:
               componentInputParameter: mlflow_tracking_uri
             model_threshold:
               componentInputParameter: model_threshold
             model_version:
               componentInputParameter: model_version
+            test_data_url:
+              componentInputParameter: test_data_url
             validation_message:
-              runtimeValue:
-                constant: MODEL_VALIDATION_PASSED
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: validate-model
             validation_passed:
               runtimeValue:
                 constant: 1.0
@@ -180,6 +362,14 @@ root:
         defaultValue: manual
         isOptional: true
         parameterType: STRING
+      inference_namespace:
+        defaultValue: kubeflow-user-example-com
+        isOptional: true
+        parameterType: STRING
+      inference_service_name:
+        defaultValue: cyber-attack-model
+        isOptional: true
+        parameterType: STRING
       mlflow_tracking_uri:
         defaultValue: http://host.docker.internal:5000
         isOptional: true
@@ -190,6 +380,10 @@ root:
         parameterType: NUMBER_DOUBLE
       model_version:
         defaultValue: 1.0.0
+        isOptional: true
+        parameterType: STRING
+      test_data_url:
+        defaultValue: https://raw.githubusercontent.com/ranashivam/real-time-cyber-attack-detection-mlops/feature/Day14/Day%2014/data/evaluation/test.csv
         isOptional: true
         parameterType: STRING
 schemaVersion: 2.1.0

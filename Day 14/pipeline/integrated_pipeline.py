@@ -7,7 +7,7 @@ from components.mlflow_tracking import track_execution
 @dsl.component(
     base_image="python:3.11-slim",
 )
-def validate_model(model_threshold: float) -> None:
+def validate_model(model_threshold: float) -> str:
     import math
 
     expected_features = [
@@ -37,6 +37,8 @@ def validate_model(model_threshold: float) -> None:
 
     print("MODEL_VALIDATION_PASSED")
 
+    return "MODEL_VALIDATION_PASSED"
+
 
 @dsl.pipeline(
     name="Cyber Attack Integrated MLOps Pipeline",
@@ -49,7 +51,15 @@ def integrated_mlops_pipeline(
     model_version: str = "1.0.0",
     model_threshold: float = 1.316508753136059,
     mlflow_tracking_uri: str = "http://host.docker.internal:5000",
+    inference_service_name: str = "cyber-attack-model",
+    inference_namespace: str = "kubeflow-user-example-com",
+    test_data_url: str = (
+        "https://raw.githubusercontent.com/"
+        "ranashivam/real-time-cyber-attack-detection-mlops/"
+        "feature/Day14/Day%2014/data/evaluation/test.csv"
+    ),
 ):
+
     validation_task = validate_model(
         model_threshold=model_threshold
     )
@@ -61,8 +71,11 @@ def integrated_mlops_pipeline(
         model_version=model_version,
         model_threshold=model_threshold,
         validation_passed=1,
-        validation_message="MODEL_VALIDATION_PASSED",
+        validation_message=validation_task.output,
         mlflow_tracking_uri=mlflow_tracking_uri,
+        inference_service_name=inference_service_name,
+        inference_namespace=inference_namespace,
+        test_data_url=test_data_url,
     )
 
     tracking_task.after(validation_task)
