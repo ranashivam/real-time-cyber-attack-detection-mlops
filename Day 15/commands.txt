@@ -1,0 +1,150 @@
+
+# ============================================================
+# DAY 15 - REAL-TIME CYBER-ANOMALY DETECTION PIPELINE
+# ============================================================
+
+# ------------------------------------------------------------
+# 1. Navigate to Day 15
+# ------------------------------------------------------------
+
+cd "Day 15"
+
+# ------------------------------------------------------------
+# 2. Check Python version
+# ------------------------------------------------------------
+
+python --version
+
+# ------------------------------------------------------------
+# 3. Install project dependencies
+# ------------------------------------------------------------
+
+python -m pip install -r requirements.txt
+
+# ------------------------------------------------------------
+# 4. Verify Requests installation
+# ------------------------------------------------------------
+
+python -c "import requests; print('Requests:', requests.__version__)"
+
+# ------------------------------------------------------------
+# 5. Verify Python syntax
+# ------------------------------------------------------------
+
+python -m py_compile config.py event_pipeline.py main.py
+
+# ------------------------------------------------------------
+# 6. Verify Kubernetes context
+# ------------------------------------------------------------
+
+kubectl config current-context
+
+# ------------------------------------------------------------
+# 7. Check the existing KServe InferenceService
+# ------------------------------------------------------------
+
+kubectl get inferenceservice cyber-attack-model \
+  -n kubeflow-user-example-com
+
+# ------------------------------------------------------------
+# 8. Find the KServe predictor pod
+# ------------------------------------------------------------
+
+kubectl get pods \
+  -n kubeflow-user-example-com \
+  -l serving.kserve.io/inferenceservice=cyber-attack-model
+
+# ------------------------------------------------------------
+# 9. Set the predictor pod name automatically
+# ------------------------------------------------------------
+
+POD=$(kubectl get pods \
+  -n kubeflow-user-example-com \
+  -l serving.kserve.io/inferenceservice=cyber-attack-model \
+  -o jsonpath='{.items[0].metadata.name}')
+
+echo "KServe Predictor Pod: $POD"
+
+# ------------------------------------------------------------
+# 10. Start local port-forwarding
+# ------------------------------------------------------------
+
+kubectl port-forward \
+  -n kubeflow-user-example-com \
+  pod/$POD \
+  8081:8080
+
+# Keep this terminal open.
+# Use another Git Bash terminal for the remaining commands.
+
+# ------------------------------------------------------------
+# 11. Verify the KServe model is ready
+# ------------------------------------------------------------
+
+curl http://localhost:8081/v1/models/cyber-attack-model
+
+# Expected:
+# {"name":"cyber-attack-model","ready":true}
+
+# ------------------------------------------------------------
+# 12. Test an actual KServe prediction
+# ------------------------------------------------------------
+
+curl -X POST \
+  http://localhost:8081/v1/models/cyber-attack-model:predict \
+  -H "Content-Type: application/json" \
+  -d '{
+    "instances": [
+      {
+        "destination_port": 443,
+        "bytes_transferred": 1200,
+        "connection_count": 5,
+        "failed_logins": 0,
+        "api_requests_per_minute": 20
+      }
+    ]
+  }'
+
+# ------------------------------------------------------------
+# 13. Verify the configured inference endpoint
+# ------------------------------------------------------------
+
+grep -n "INFERENCE_URL\|TOTAL_EVENTS\|EVENT_INTERVAL_SECONDS" config.py
+
+# The inference URL should use localhost:8081.
+
+# ------------------------------------------------------------
+# 14. Run the complete Day 15 application
+# ------------------------------------------------------------
+
+python main.py
+
+# The demo automatically generates:
+# - 30 network events
+# - 1 queue-full failure
+# - 1 invalid event
+# - 1 simulated API error
+# - 1 simulated timeout
+# - Remaining events are sent to the real KServe model.
+
+# ------------------------------------------------------------
+# 15. Run syntax validation again after code changes
+# ------------------------------------------------------------
+
+python -m py_compile config.py event_pipeline.py main.py
+
+# ------------------------------------------------------------
+# 16. View project files
+# ------------------------------------------------------------
+
+ls -la
+
+# ------------------------------------------------------------
+# 17. Stop port-forwarding when finished
+# ------------------------------------------------------------
+
+# Press CTRL+C in the port-forward terminal.
+
+# ============================================================
+# END OF DAY 15 COMMANDS
+# ============================================================
